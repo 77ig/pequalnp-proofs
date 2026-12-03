@@ -1,2925 +1,2856 @@
 import PEqualNP.Defs
-
 namespace PEqualNP.Outside.V_meta_128707__k13
-/- SPDX-License-Identifier: Apache-2.0
-   Adapted from PEqualNP.Outside.V_meta_127425__k13 (hostiefofostie, PR #146348). -/
-
-namespace Core
-
-namespace CircuitNormalization
-
+namespace jn
+namespace b0
 open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
-
-def gateOut (d : Nat) (conj : Bool) (a b : Nat) : Nat :=
-  if conj then (a &&& b) &&& d else (a ||| b) &&& d
-
-def inverter (d a : Nat) : Nat := d ^^^ (d &&& a)
-
-def Valid (d a : Nat) : Prop := a &&& d = a
-
-def Nonconstant (d a : Nat) : Prop := a ≠ 0 ∧ a ≠ d
-
-def optional (s : Finset Nat) (keep : Bool) (a : Nat) : Finset Nat :=
-  if keep then insert a s else s
-
-inductive Run (d out : Nat) : Nat → Finset Nat → Prop
-  | done : Run d out 0 {out}
-  | unary {s : Nat} {tail : Finset Nat} (a : Nat) (keep : Bool)
-      (notTail : a ∉ tail) (fresh : inverter d a ∉ insert a tail)
-      (useful : Nonconstant d (inverter d a))
-      (child : Run d out s (insert (inverter d a) (optional tail keep a))) :
-      Run d out (s+1) (insert a tail)
-  | binary {s : Nat} {tail : Finset Nat} (a b : Nat) (conj ka kb : Bool)
-      (distinct : a ≠ b) (aNew : a ∉ tail) (bNew : b ∉ tail)
-      (fresh : gateOut d conj a b ∉ insert a (insert b tail))
-      (useful : Nonconstant d (gateOut d conj a b))
-      (child : Run d out s (insert (gateOut d conj a b) (optional (optional tail kb b) ka a))) :
-      Run d out (s+1) (insert a (insert b tail))
-
-inductive Read (d : Nat) (bank : List Nat) : Nat → Prop
-  | zero : Read d bank 0
-  | full : Read d bank d
-  | mem {a : Nat} : a ∈ bank → Read d bank a
-
-theorem Read.old {d v : Nat} {bank : List Nat} (r : Read d bank v)
-    (nc : Nonconstant d v) : v ∈ bank := by
-  cases r with
-  | zero => exact (nc.1 rfl).elim
-  | full => exact (nc.2 rfl).elim
-  | mem h => exact h
-
-theorem Read.valid {d v : Nat} {bank : List Nat} (r : Read d bank v)
-    (all : ∀ x ∈ bank, Valid d x) : Valid d v := by
-  cases r with
-  | zero => simp [Valid]
-  | full => simp [Valid]
-  | mem hv => exact all _ hv
-
-theorem gate_valid (d a b : Nat) (conj : Bool) : Valid d (gateOut d conj a b) := by
-  cases conj <;> simp [Valid, gateOut, Nat.and_assoc, Nat.and_self]
-
-theorem not_valid (d a : Nat) : Valid d (inverter d a) := by
-  apply Nat.eq_of_testBit_eq
-  intro i
-  simp only [Valid, inverter, Nat.testBit_and, Nat.testBit_xor]
-  cases d.testBit i <;> cases a.testBit i <;> decide
-
-theorem inverter_const {d a : Nat} (nc : Nonconstant d (inverter d a)) : Nonconstant d a := by
-  constructor
-  · intro e
-    apply nc.2
-    simp [e, inverter]
-  · intro e
-    apply nc.1
-    simp [e, inverter]
-
-private theorem or_full (d a : Nat) : (d ||| a) &&& d = d := by
-  apply Nat.eq_of_testBit_eq
-  intro i
-  simp only [Nat.testBit_and, Nat.testBit_or]
-  cases d.testBit i <;> simp
-
-theorem gate_simplify {d a b : Nat} (cmp : Bool) (ha : Valid d a) (hb : Valid d b) :
-    Nonconstant d (gateOut d cmp a b) →
-    a = 0 ∨ a = d ∨ b = 0 ∨ b = d ∨ a = b →
-    gateOut d cmp a b = a ∨ gateOut d cmp a b = b := by
-  unfold Valid at ha hb
-  intro nc h
-  rcases h with h | h | h | h | h
-  · subst a
-    cases cmp
-    · exact Or.inr (by simpa [gateOut] using hb)
-    · exact (nc.1 (by simp [gateOut])).elim
-  · subst a
-    cases cmp
-    · exact (nc.2 (by simp [gateOut, or_full])).elim
-    · exact Or.inr (by rw [gateOut, if_pos rfl, Nat.and_comm d b, hb, hb])
-  · subst b
-    cases cmp
-    · exact Or.inl (by simpa [gateOut] using ha)
-    · exact (nc.1 (by simp [gateOut])).elim
-  · subst b
-    cases cmp
-    · exact (nc.2 (by simp [gateOut, Nat.or_comm a d, or_full])).elim
-    · exact Or.inl (by simpa [gateOut] using ha)
-  · subst b
-    cases cmp <;> exact Or.inl (by simpa [gateOut] using ha)
-
-inductive Step (d : Nat) (old : List Nat) : Nat → Prop
-  | existing {a : Nat} : Read d old a → Step d old a
-  | unary {a : Nat} : Read d old a → Step d old (inverter d a)
-  | binary {a b : Nat} (conj : Bool) : Read d old a → Read d old b → Step d old (gateOut d conj a b)
-
-theorem Step.valid {d z : Nat} {bank : List Nat} (h : Step d bank z)
-    (all : ∀ x ∈ bank, Valid d x) : Valid d z := by
-  cases h with
-  | existing a => exact a.valid all
-  | unary a => exact not_valid _ _
-  | binary conj a b => exact gate_valid _ _ _ _
-
-private theorem rebuild {S : Finset Nat} {a z : Nat} (hz : z ∈ S) (ha : a ≠ z) :
-    optional ((S.erase z).erase a) (decide (a ∈ S)) a = S.erase z := by
-  ext x
-  by_cases i : a ∈ S
-  · by_cases e : x = a
-    · subst x
-      simp [optional, i, ha]
-    · simp [optional, i, e]
-  · have no : a ∉ S.erase z := fun hm => i (Finset.mem_of_mem_erase hm)
-    simp [optional, i, Finset.erase_eq_of_notMem no]
-
-theorem pull {d target z s : Nat} {bank : List Nat} {S : Finset Nat}
-    (all : ∀ a ∈ bank, Valid d a)
-    (h : Step d bank z)
-    (contains : ∀ x ∈ S, x ∈ z :: bank)
-    (nz : ∀ x ∈ S, Nonconstant d x)
-    (run : Run d target s S) :
-    ∃ q R, q ≤ s+1 ∧ (∀ x ∈ R, x ∈ bank) ∧
-      (∀ x ∈ R, Nonconstant d x) ∧ Run d target q R := by
-  by_cases old : z ∈ bank
-  · exact ⟨s, S, by omega, fun x hx => by
-      rcases List.mem_cons.mp (contains x hx) with rfl | hm
-      · exact old
-      · exact hm, nz, run⟩
-  by_cases active : z ∈ S
-  · have useful := nz z active
-    have prev (w : Nat) (hw : w ∈ S.erase z) : w ∈ bank := by
-      rcases List.mem_cons.mp (contains w (Finset.mem_of_mem_erase hw)) with eq | hm
-      · exact ((Finset.mem_erase.mp hw).1 eq).elim
-      · exact hm
-    cases h with
-    | existing r => exact (old (r.old useful)).elim
-    | unary r =>
-      rename_i a
-      have nna := inverter_const useful
-      have ma := r.old nna
-      have az : a ≠ inverter d a := fun eq => old ((congrArg (fun x : Nat => x ∈ bank) eq).mp ma)
-      let R := (S.erase (inverter d a)).erase a
-      refine ⟨s+1, insert a R, le_rfl, ?_, ?_, ?_⟩
-      · intro x hx
-        rcases Finset.mem_insert.mp hx with rfl | hi
-        · exact ma
-        · exact prev x (Finset.mem_of_mem_erase hi)
-      · intro x hx
-        rcases Finset.mem_insert.mp hx with rfl | hi
-        · exact nna
-        · exact nz _ (Finset.mem_of_mem_erase (Finset.mem_of_mem_erase hi))
-      · refine Run.unary a (decide (a ∈ S)) (by simp [R]) (by simp [R, Ne.symm az]) useful ?_
-        rw [show optional R (decide (a ∈ S)) a = S.erase (inverter d a) from rebuild active az,
-          Finset.insert_erase active]
-        exact run
-    | binary cmp ra rb =>
-      rename_i a b
-      have va := ra.valid all
-      have vb := rb.valid all
-      have clean : ¬ (a = 0 ∨ a = d ∨ b = 0 ∨ b = d ∨ a = b) := by
-        intro hs
-        rcases gate_simplify cmp va vb useful hs with eq | eq
-        · have na : Nonconstant d a := eq ▸ useful
-          exact old (eq.symm ▸ ra.old na)
-        · have nb : Nonconstant d b := eq ▸ useful
-          exact old (eq.symm ▸ rb.old nb)
-      push Not at clean
-      have ma := ra.old ⟨clean.1, clean.2.1⟩
-      have mb := rb.old ⟨clean.2.2.1, clean.2.2.2.1⟩
-      let r := gateOut d cmp a b
-      have an : a ≠ r := fun eq => old ((congrArg (fun x : Nat => x ∈ bank) eq).mp ma)
-      have bn : b ≠ r := fun eq => old ((congrArg (fun x : Nat => x ∈ bank) eq).mp mb)
-      let R := ((S.erase r).erase a).erase b
-      refine ⟨s+1, insert a (insert b R), le_rfl, ?_, ?_, ?_⟩
-      · intro x hx
-        rcases Finset.mem_insert.mp hx with rfl | hm
-        · exact ma
-        rcases Finset.mem_insert.mp hm with rfl | hm
-        · exact mb
-        exact prev _ (Finset.mem_of_mem_erase (Finset.mem_of_mem_erase hm))
-      · intro x hx
-        rcases Finset.mem_insert.mp hx with rfl | hm
-        · exact ⟨clean.1, clean.2.1⟩
-        rcases Finset.mem_insert.mp hm with rfl | hm
-        · exact ⟨clean.2.2.1, clean.2.2.2.1⟩
-        exact nz _ (Finset.mem_of_mem_erase (Finset.mem_of_mem_erase (Finset.mem_of_mem_erase hm)))
-      · refine Run.binary a b cmp (decide (a ∈ S)) (decide (b ∈ S))
-          clean.2.2.2.2 (by simp [R]) (by simp [R]) (by simp [R, r, Ne.symm an, Ne.symm bn]) useful ?_
-        change Run d target s (insert r (optional (optional R (decide (b ∈ S)) b) (decide (a ∈ S)) a))
-        have restoreB : optional R (decide (b ∈ S)) b = (S.erase r).erase a := by
-          by_cases hb : b ∈ S
-          · have hb' : b ∈ (S.erase r).erase a :=
-              Finset.mem_erase.mpr ⟨Ne.symm clean.2.2.2.2, Finset.mem_erase.mpr ⟨bn, hb⟩⟩
-            rw [optional, if_pos (by simpa only [decide_eq_true_eq] using hb)]
-            exact Finset.insert_erase hb'
-          · have absent : b ∉ (S.erase r).erase a := fun hm => hb (Finset.mem_of_mem_erase (Finset.mem_of_mem_erase hm))
-            simp [optional, hb, R, Finset.erase_eq_of_notMem absent]
-        rw [restoreB, rebuild active an, Finset.insert_erase active]
-        exact run
-  · refine ⟨s, S, by omega, fun x hx => ?_, nz, run⟩
-    rcases List.mem_cons.mp (contains x hx) with eq | h
-    · exact (active (eq ▸ hx)).elim
-    · exact h
-
-end CircuitNormalization
-
-namespace CircuitNormalization
-
-theorem Run.card_le {d out s : Nat} {ws : Finset Nat} (h : Run d out s ws) :
-    ws.card ≤ s + 1 := by
-  induction h with
-  | done => simp
-  | unary a keep new fresh _ child ih =>
-    have nt : inverter d a ∉ _ := fun hi => fresh (Finset.mem_insert_of_mem hi)
-    have na : inverter d a ≠ a := fun e => fresh (by rw [e]; exact Finset.mem_insert_self _ _)
-    cases keep <;> simp [optional, Finset.card_insert_of_notMem, new, nt, na] at ih ⊢ <;> omega
-  | binary a b conj ka kb ab an bn fresh _ child ih =>
-    have nt : gateOut d conj a b ∉ _ := fun h => fresh (Finset.mem_insert_of_mem (Finset.mem_insert_of_mem h))
-    have ha : gateOut d conj a b ≠ a := fun e => fresh (by rw [e]; exact Finset.mem_insert_self _ _)
-    have hb : gateOut d conj a b ≠ b := fun e => fresh (by rw [e]; exact Finset.mem_insert_of_mem (Finset.mem_insert_self _ _))
-    cases ka <;> cases kb <;>
-      simp [optional, Finset.card_insert_of_notMem, an, bn, ab, nt, ha, hb] at ih ⊢ <;> omega
-
-theorem Run.agree {d out s : Nat} {ws : Finset Nat} (run : Run d out s ws)
-    (p n : Nat) (pd : d.testBit p = d.testBit n)
-    (agree : ∀ w ∈ ws, w.testBit p = w.testBit n) :
-    out.testBit p = out.testBit n := by
-  induction run with
-  | done => exact agree _ (Finset.mem_singleton_self _)
-  | unary a keep an fresh good child ih =>
-    apply ih
-    intro z hz
-    rcases Finset.mem_insert.mp hz with rfl | hz
-    · have h := agree a (Finset.mem_insert_self _ _)
-      simp only [inverter, Nat.testBit_xor, Nat.testBit_and, pd, h]
-    · apply agree
-      cases keep
-      · exact Finset.mem_insert_of_mem hz
-      · exact hz
-  | binary a b conj ka kb ab an bn fresh good child ih =>
-    apply ih
-    intro z hz
-    rcases Finset.mem_insert.mp hz with rfl | hz
-    · have ha := agree a (Finset.mem_insert_self _ _)
-      have hb := agree b (Finset.mem_insert_of_mem (Finset.mem_insert_self _ _))
-      cases conj <;> simp [gateOut, Nat.testBit_and, Nat.testBit_or, pd, ha, hb]
-    · apply agree
-      cases ka <;> cases kb <;> simp only [optional, Bool.false_eq_true, ite_false, ite_true] at hz
-      · exact Finset.mem_insert_of_mem (Finset.mem_insert_of_mem hz)
-      · exact Finset.mem_insert_of_mem hz
-      · rcases Finset.mem_insert.mp hz with rfl | ht
-        · exact Finset.mem_insert_self _ _
-        · exact Finset.mem_insert_of_mem (Finset.mem_insert_of_mem ht)
-      · exact hz
-
-inductive GateHistory (d : Nat) (roots : List Nat) : Nat → List Nat → Prop
-  | raw : GateHistory d roots 0 roots
-  | step {p : Nat} {bank : List Nat} {z : Nat} :
-      GateHistory d roots p bank → Step d bank z → GateHistory d roots (p + 1) (z :: bank)
-
-theorem GateHistory.valid {d p : Nat} {roots bank : List Nat} (h : GateHistory d roots p bank)
-    (raw : ∀ z ∈ roots, Valid d z) : ∀ x ∈ bank, Valid d x := by
-  induction h with
-  | raw => exact raw
-  | step _ new ih =>
-    intro z hz
-    rcases List.mem_cons.mp hz with rfl | inBank
-    · exact new.valid ih
-    · exact ih _ inBank
-
-theorem GateHistory.reduce {d p s target : Nat} {roots bank : List Nat} {S : Finset Nat}
-    (h : GateHistory d roots p bank) (raw : ∀ z ∈ roots, Valid d z)
-    (active : ∀ x ∈ S, x ∈ bank) (nontrivial : ∀ x ∈ S, Nonconstant d x)
-    (run : Run d target s S) :
-    ∃ q R, q ≤ p + s ∧ (∀ x ∈ R, x ∈ roots) ∧ Run d target q R := by
-  induction h generalizing s S with
-  | raw => exact ⟨s, S, by simp, active, run⟩
-  | step prev new ih =>
-    obtain ⟨q, R, cost, support, nt, short⟩ :=
-      pull (prev.valid raw) new active nontrivial run
-    obtain ⟨r, T, smaller, atRoot, final⟩ := ih support nt short
-    exact ⟨r, T, by omega, atRoot, final⟩
-
-end CircuitNormalization
-
-namespace CircuitNormalization
-
-open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
-
-def maskGate (d : Nat) (w : List Nat) (g : Gate) : Nat :=
-  match g.op, g.inputs with
-  | .and, [] => d
-  | .or, [] => 0
-  | .not, l => inverter d (w.getD (l.headD w.length) 0)
-  | .and, [i] => w.getD i 0
-  | .or, [i] => w.getD i 0
-  | .and, i :: j :: _ => gateOut d true (w.getD i 0) (w.getD j 0)
-  | .or, i :: j :: _ => gateOut d false (w.getD i 0) (w.getD j 0)
-  | _, _ => 0
-
-private theorem read_masked (d : Nat) {w bank : List Nat}
-    (inBank : ∀ x ∈ w, x ∈ bank) (i : Nat) : Read d bank (w.getD i 0) := by
-  by_cases hi : i < w.length
-  · rw [List.getD_eq_getElem _ _ hi]
-    exact .mem (inBank _ (List.getElem_mem _))
-  · rw [List.getD_eq_default _ _ (by omega)]
-    exact .zero
-
-theorem maskGate_step (d : Nat) {w bank : List Nat} (inBank : ∀ x ∈ w, x ∈ bank) (g : Gate) :
-    Step d bank (maskGate d w g) := by
-  cases op : g.op
-  all_goals try exact .existing .zero
-  case and =>
-    rcases h : g.inputs with _ | ⟨i, _ | ⟨j, js⟩⟩
-    · simpa [maskGate, op, h] using (Step.existing Read.full : Step d bank d)
-    · simpa [maskGate, op, h] using Step.existing (read_masked d inBank i)
-    · simpa [maskGate, op, h] using Step.binary true (read_masked d inBank i) (read_masked d inBank j)
-  case or =>
-    rcases h : g.inputs with _ | ⟨i, _ | ⟨j, js⟩⟩
-    · simpa [maskGate, op, h] using (Step.existing Read.zero : Step d bank 0)
-    · simpa [maskGate, op, h] using Step.existing (read_masked d inBank i)
-    · simpa [maskGate, op, h] using Step.binary false (read_masked d inBank i) (read_masked d inBank j)
-  case not =>
-    simpa [maskGate, op] using Step.unary (read_masked d inBank (g.inputs.headD w.length))
-  all_goals simpa [maskGate, op] using (Step.existing Read.zero : Step d bank 0)
-
-def maskWires (d : Nat) (gs : List Gate) (w : List Nat) : List Nat :=
-  gs.foldl (fun l g => l ++ [maskGate d l g]) w
-
-theorem maskWires_process (d : Nat) (raw : List Nat) (gs : List Gate) :
-    ∀ {p : Nat} {w bank : List Nat}, GateHistory d raw p bank → (∀ x ∈ w, x ∈ bank) →
-    ∃ finished, GateHistory d raw (p + gs.length) finished ∧ (∀ x ∈ maskWires d gs w, x ∈ finished) := by
-  induction gs with
-  | nil => intro p w bank prev supply; exact ⟨bank, by simpa using prev, supply⟩
-  | cons g gs ih =>
-    intro p w bank prev supply
-    let out := maskGate d w g
-    have step : GateHistory d raw (p+1) (out :: bank) := .step prev (maskGate_step d supply g)
-    have kept : ∀ x ∈ w ++ [out], x ∈ out :: bank := by
-      intro x hx
-      rcases List.mem_append.mp hx with hm | h
-      · exact List.mem_cons_of_mem _ (supply _ hm)
-      · simpa only [List.mem_singleton.mp h] using List.mem_cons_self
-    obtain ⟨fin, ready, values⟩ := ih step kept
-    refine ⟨fin, ?_, values⟩
-    rw [show p + (g :: gs).length = p + 1 + gs.length from by simp; omega]
-    exact ready
-
-private theorem readBits (w : Option Nat) (k : Nat) :
-    (w.getD 0).testBit k = (w.map (·.testBit k)).getD false := by
-  cases w <;> simp
-
-theorem maskGate_bit (d : Nat) (g : Gate) (w : List Nat) (i : Nat) (hi : d.testBit i = true)
-    (hop : g.op ∈ ({GateOp.and, GateOp.or, GateOp.not} : Set GateOp)) (len : g.inputs.length ≤ 2) :
-    (maskGate d w g).testBit i =
-      g.op.eval (g.inputs.map fun j => (w.map (·.testBit i)).getD j false) := by
-  simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at hop
-  rcases hop with op | op | op
-  · rcases h : g.inputs with _ | ⟨a, _ | ⟨b, _ | ⟨c, cs⟩⟩⟩
-    · simp [maskGate, op, h, GateOp.eval, hi]
-    · simp [maskGate, op, h, GateOp.eval, readBits]
-    · simp [maskGate, gateOut, op, h, GateOp.eval, Nat.testBit_and, hi, readBits]
-    · simp [h] at len
-  · rcases h : g.inputs with _ | ⟨a, _ | ⟨b, _ | ⟨c, cs⟩⟩⟩
-    · simp [maskGate, op, h, GateOp.eval]
-    · simp [maskGate, op, h, GateOp.eval, readBits]
-    · simp [maskGate, gateOut, op, h, GateOp.eval, Nat.testBit_and, Nat.testBit_or, hi, readBits]
-    · simp [h] at len
-  · cases h : g.inputs with
-    | nil => simp [maskGate, op, h, GateOp.eval, inverter, List.getD_eq_default, hi]
-    | cons a rest => simp [maskGate, op, h, GateOp.eval, inverter, Nat.testBit_xor, Nat.testBit_and, hi, readBits]
-
-theorem maskWires_bits (d : Nat) (gs : List Gate) (w : List Nat) (i : Nat) (hi : d.testBit i = true)
-    (fan : ∀ g ∈ gs, g.op ∈ ({GateOp.and, GateOp.or, GateOp.not} : Set GateOp) ∧ g.inputs.length ≤ 2) :
-    (maskWires d gs w).map (·.testBit i) = (⟨gs, 0⟩ : Circuit).wires (w.map (·.testBit i)) := by
-  induction gs generalizing w with
-  | nil => rfl
-  | cons g gs ih =>
-    have good := fan g List.mem_cons_self
-    change (maskWires d gs (w ++ [maskGate d w g])).map (·.testBit i) =
-      (⟨gs, 0⟩ : Circuit).wires _
-    rw [ih _ (fun t ht => fan t (List.mem_cons_of_mem _ ht))]
-    simp [maskGate_bit _ _ _ _ hi good.1 good.2]
-
-end CircuitNormalization
-
-namespace CircuitNormalization
-
-open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
-
-theorem circuit_run
-    {C : Circuit} (fan : FanInTwo C)
-    {d out k : Nat} {raw : List Nat} {sample : Fin k → List Bool}
-    (domain : ∀ i, d.testBit i = true ↔ i < k)
-    (rawValid : ∀ v ∈ raw, Valid d v)
-    (rawBits : ∀ i, raw.map (·.testBit i.val) = sample i)
-    (target : ∀ i, C.eval (sample i) = out.testBit i.val)
-    (masked : Valid d out) (nontrivial : Nonconstant d out) :
-    ∃ p S, p ≤ C.size ∧ (∀ x ∈ S, x ∈ raw) ∧ Run d out p S := by
-  obtain ⟨bank, arrived, supplies⟩ := maskWires_process d raw C.gates GateHistory.raw (fun _ h => h)
-  let root := (maskWires d C.gates raw).getD C.output 0
-  have target_eq : root = out := by
-    apply Nat.eq_of_testBit_eq
-    intro i
-    by_cases hi : i < k
-    · have step := maskWires_bits d C.gates raw i ((domain i).mpr hi) fan
-      have output := congrArg (fun ws : List Bool => ws.getD C.output false) step
-      rw [rawBits ⟨i, hi⟩] at output
-      have bits : ((maskWires d C.gates raw).map (·.testBit i)).getD C.output false = root.testBit i := by
-        simp [root, readBits]
-      rw [bits] at output
-      exact output.trans (target ⟨i, hi⟩)
-    · have off : d.testBit i = false := by
-        cases e : d.testBit i
-        · rfl
-        · exact (hi ((domain i).mp e)).elim
-      have root_masked : Valid d root := by
-        by_cases rvalid : C.output < (maskWires d C.gates raw).length
-        · apply arrived.valid rawValid
-          apply supplies
-          dsimp [root]
-          rw [List.getD_eq_getElem _ _ rvalid]
-          exact List.getElem_mem _
-        · have zero : root = 0 := List.getD_eq_default _ _ (by omega)
-          simp [Valid, zero]
-      have both (a : Nat) (m : Valid d a) : a.testBit i = false := by
-        have h := congrArg (fun a => a.testBit i) m
-        simpa [Nat.testBit_and, off] using h.symm
-      exact (both _ root_masked).trans (both _ masked).symm
-  have root_member : root ∈ bank := by
-    by_cases rvalid : C.output < (maskWires d C.gates raw).length
-    · apply supplies
-      dsimp [root]
-      rw [List.getD_eq_getElem _ _ rvalid]
-      exact List.getElem_mem _
-    · have zero : root = 0 := List.getD_eq_default _ _ (by omega)
-      exact (nontrivial.1 (target_eq.symm.trans zero)).elim
-  have active : ∀ x ∈ ({out} : Finset Nat), x ∈ bank := by
-    intro x hx
-    rw [Finset.mem_singleton.mp hx, ← target_eq]
-    exact root_member
-  have nc : ∀ x ∈ ({out} : Finset Nat), Nonconstant d x := by
-    intro x hx
-    exact (Finset.mem_singleton.mp hx).symm ▸ nontrivial
-  obtain ⟨p, S, cost, atRoot, run⟩ := arrived.reduce rawValid active nc Run.done
-  exact ⟨p, S, by simpa [Circuit.size] using cost, atRoot, run⟩
-
-end CircuitNormalization
-namespace Petersen1887.LiveSensitivity
-open CircuitNormalization
-open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
-def Sense (d out : Nat) (src : Finset Nat) (wire row : Nat) : Prop :=
-  d.testBit row = true ∧ ∃ q, d.testBit q = true ∧ out.testBit row ≠ out.testBit q ∧
-    ∀ t ∈ src, t ≠ wire → t.testBit row = t.testBit q
-def Clash (d out : Nat) (src : Finset Nat) (i j : Nat) : Prop :=
-  i ≠ j ∧ ∃ x y, Sense d out src i x ∧ Sense d out src j x ∧
-    Sense d out src i y ∧ Sense d out src j y ∧
-    (i.testBit x ≠ i.testBit y ∨ j.testBit x ≠ j.testBit y)
-def Palette (rel : Nat → Nat → Prop) (src : Finset Nat) (k : Nat) : Prop :=
-  ∃ c : Nat → Nat, (∀ t ∈ src, c t < k) ∧ ∀ i ∈ src, ∀ j ∈ src, rel i j → c i ≠ c j
-private theorem addColor {R : Nat → Nat → Prop} (ir : ∀ i, ¬R i i)
-    {S k} (h : Palette R S k) (a : Nat) : Palette R (insert a S) (k+1) := by
-  obtain ⟨c,lt,diff⟩ := h
-  refine ⟨fun i => if i = a then k else c i, ?_, ?_⟩
-  · intro t ht
-    by_cases e : t = a
-    · simp [e]
-    · have mem := (Finset.mem_insert.mp ht).resolve_left e
-      simpa [e] using Nat.lt_succ_of_lt (lt t mem)
-  · intro i hi j hj hrel
-    by_cases x : i = a <;> by_cases y : j = a
-    · subst i; subst j; exact (ir a hrel).elim
-    · have mem := (Finset.mem_insert.mp hj).resolve_left y
-      simpa [x,y] using Nat.ne_of_gt (lt j mem)
-    · have mem := (Finset.mem_insert.mp hi).resolve_left x
-      simpa [x,y] using Nat.ne_of_lt (lt i mem)
-    · simpa [x,y] using diff i ((Finset.mem_insert.mp hi).resolve_left x)
-        j ((Finset.mem_insert.mp hj).resolve_left y) hrel
-private theorem pullPalette {R Q : Nat → Nat → Prop} {A B : Finset Nat} {k : Nat}
-    (mu : Nat → Nat) (mapMem : ∀ i ∈ A, mu i ∈ B)
-    (mapEdge : ∀ i ∈ A, ∀ j ∈ A, R i j → Q (mu i) (mu j))
-    (h : Palette Q B k) : Palette R A k := by
-  obtain ⟨c,lt,diff⟩ := h
-  exact ⟨fun i => c (mu i), fun i hi => lt _ (mapMem i hi),
-    fun i hi j hj edge => diff _ (mapMem i hi) _ (mapMem j hj) (mapEdge i hi j hj edge)⟩
-private theorem vary {d out s S t r q} (run : Run d out s S)
-    (dr : d.testBit r = true) (dq : d.testBit q = true) (sep : out.testBit r ≠ out.testBit q)
-    (others : ∀ z ∈ S, z ≠ t → z.testBit r = z.testBit q) : t.testBit r ≠ t.testBit q := by
-  intro equ
-  apply sep
-  apply run.agree r q (dr.trans dq.symm)
-  intro z hz
-  by_cases e : z = t
-  · simpa [e] using equ
-  · exact others z hz e
-private def bop (c a b : Bool) := if c then a && b else a || b
-private theorem binary_bit {d a b row} (c) (dr : d.testBit row = true) :
-    (gateOut d c a b).testBit row = bop c (a.testBit row) (b.testBit row) := by
-  cases c <;> simp [gateOut,bop,dr,Nat.testBit_and,Nat.testBit_or]
-private theorem inverter_bit {d a row} (dr : d.testBit row = true) :
-    (inverter d a).testBit row = !(a.testBit row) := by
-  simp [inverter,dr,Nat.testBit_and,Nat.testBit_xor]
-private theorem changeLeft (c x y b : Bool) (h : bop c x b ≠ bop c y b) :
-    b = c ∧ bop c x b = x := by
-  cases c <;> cases x <;> cases y <;> cases b <;> simp_all [bop]
-private theorem changeRight (c a x y : Bool) (h : bop c a x ≠ bop c a y) :
-    a = c ∧ bop c a x = x := by
-  cases c <;> cases a <;> cases x <;> cases y <;> simp_all [bop]
-private theorem opt_mem {tail : Finset Nat} {keep : Bool} {a z : Nat} :
-    z ∈ optional tail keep a ↔ z ∈ tail ∨ (keep = true ∧ z = a) := by
-  cases keep <;> simp [CircuitNormalization.optional, or_comm]
-private def Uold (a : Nat) (tail : Finset Nat) := insert a tail
-private def Ukid (d a : Nat) (keep : Bool) (tail : Finset Nat) :=
-  insert (inverter d a) (optional tail keep a)
-private def Bold (a b : Nat) (tail : Finset Nat) := insert a (insert b tail)
-private def Bkid (d a b : Nat) (c ka kb : Bool) (tail : Finset Nat) :=
-  insert (gateOut d c a b) (optional (optional tail kb b) ka a)
-private theorem binary_members {d a b c ka kb tail v} :
-    v ∈ Bkid d a b c ka kb tail ↔
-    v = gateOut d c a b ∨ v ∈ tail ∨ (kb = true ∧ v = b) ∨ (ka = true ∧ v = a) := by
-  simp only [Bkid,Finset.mem_insert,opt_mem,or_assoc]
-private theorem unary_members {d a keep tail v} :
-    v ∈ Ukid d a keep tail ↔ v = inverter d a ∨ v ∈ tail ∨ (keep = true ∧ v = a) := by
-  simp only [Ukid,Finset.mem_insert,opt_mem]
-private theorem mapClash {d out : Nat} {S T K : Finset Nat} (mu : Nat → Nat)
-    (inj : ∀ i ∈ K, ∀ j ∈ K, Clash d out S i j → mu i ≠ mu j)
-    (forward : ∀ i ∈ K, ∀ p, Sense d out S i p → Sense d out T (mu i) p)
-    (bits : ∀ i ∈ K, ∀ p q, Sense d out S i p → Sense d out S i q →
-      i.testBit p ≠ i.testBit q → (mu i).testBit p ≠ (mu i).testBit q)
-    {i j} (hi : i ∈ K) (hj : j ∈ K) (edge : Clash d out S i j) :
-    Clash d out T (mu i) (mu j) := by
-  have ne := inj i hi j hj edge
-  obtain ⟨_,p,q,ip,jp,iq,jq,diff⟩ := edge
-  exact ⟨ne,p,q,forward i hi p ip,forward j hj p jp,forward i hi q iq,forward j hj q jq,
-    diff.imp (bits i hi p q ip iq) (bits j hj p q jp jq)⟩
-private def umap (d a i : Nat) := if i = a then inverter d a else i
-private theorem unarySense {d out a row i tail keep} (an : a ∉ tail)
-    (gone : i = a → keep = false) (h : Sense d out (Uold a tail) i row) :
-    Sense d out (Ukid d a keep tail) (umap d a i) row := by
-  obtain ⟨dr,q,dq,sep,same⟩ := h
-  refine ⟨dr,q,dq,sep,?_⟩
-  intro z hz ne
-  rcases unary_members.mp hz with gz | tz | ⟨kept,az⟩
-  · subst z
-    by_cases hit : i = a
-    · exact (ne (by simp [umap,hit])).elim
-    · have base := same a (by simp [Uold]) (Ne.symm hit)
-      simp [inverter_bit dr,inverter_bit dq,base]
-  · apply same z (Finset.mem_insert_of_mem tz)
-    intro e
-    subst z
-    by_cases hit : i = a
-    · exact an (hit ▸ tz)
-    · exact ne (by simp [umap,hit])
-  · subst z
-    apply same a (Finset.mem_insert_self _ _)
-    intro h
-    have v := gone h.symm
-    simp [kept] at v
-private theorem unaryCore {d out a tail keep k} (an : a ∉ tail)
-    (fresh : inverter d a ∉ Uold a tail)
-    (pal : Palette (Clash d out (Ukid d a keep tail)) (Ukid d a keep tail) k) :
-    Palette (Clash d out (Uold a tail)) (optional tail (!keep) a) k := by
-  let K := optional tail (!keep) a
-  have gone (i : Nat) (hi : i ∈ K) : i = a → keep = false := by
-    intro eq
-    subst i
-    rcases opt_mem.mp hi with inT | ⟨dropped,_⟩
-    · exact (an inT).elim
-    · simpa using dropped
-  have old (i : Nat) (hi : i ∈ K) : i ∈ Uold a tail := by
-    rcases opt_mem.mp hi with it | ⟨_,it⟩
-    · exact Finset.mem_insert_of_mem it
-    · exact Finset.mem_insert.mpr (Or.inl it)
-  apply pullPalette (umap d a) _ _ pal
-  · intro i hi
-    by_cases hit : i = a
-    · simp [umap,hit,Ukid]
-    · have it : i ∈ tail := (opt_mem.mp hi).resolve_right (fun h => hit h.2)
-      exact unary_members.mpr (by simp [umap,hit,it])
-  · intro i hi j hj edge
-    apply mapClash (K:=K) (umap d a) _ _ _ hi hj edge
-    · intro u hu v hv ev
-      have ne := ev.1
-      by_cases ua : u = a <;> by_cases va : v = a
-      · exact (ne (ua.trans va.symm)).elim
-      · simp [umap,ua,va]
-        exact fun eq => fresh (eq ▸ old v hv)
-      · simp [umap,ua,va]
-        exact fun eq => fresh (eq.symm ▸ old u hu)
-      · simpa [umap,ua,va] using ne
-    · intro u hu p sp
-      exact unarySense an (gone u hu) sp
-    · intro u _ p q sp sq diff
-      by_cases hit : u = a
-      · subst u
-        simpa [umap,inverter_bit sp.1,inverter_bit sq.1] using diff
-      · simpa [umap,hit] using diff
-private def bmap (d a b : Nat) (c : Bool) (i : Nat) :=
-  if i = a ∨ i = b then gateOut d c a b else i
-private def core (a b : Nat) (ka kb : Bool) (tail : Finset Nat) :=
-  optional (optional tail (!kb) b) (!ka) a
-private theorem core_mem {a b ka kb tail i} :
-    i ∈ core a b ka kb tail ↔ i ∈ tail ∨ (kb = false ∧ i = b) ∨ (ka = false ∧ i = a) := by
-  cases ka <;> cases kb <;> simp [core,opt_mem,or_assoc]
-private theorem binaryLift {d out a b row i tail c ka kb s} (ab : a ≠ b)
-    (an : a ∉ tail) (bn : b ∉ tail) (goneA : i = a → ka = false) (goneB : i = b → kb = false)
-    (child : Run d out s (Bkid d a b c ka kb tail)) (h : Sense d out (Bold a b tail) i row) :
-    Sense d out (Bkid d a b c ka kb tail) (bmap d a b c i) row ∧
-      (bmap d a b c i).testBit row = i.testBit row ∧
-      (i = a → b.testBit row = c) ∧ (i = b → a.testBit row = c) := by
-  obtain ⟨dr,q,dq,different,same⟩ := h
-  have others : ∀ z ∈ Bkid d a b c ka kb tail, z ≠ bmap d a b c i →
-      z.testBit row = z.testBit q := by
-    intro z hz ne
-    rcases binary_members.mp hz with gz | zt | ⟨keep,zb⟩ | ⟨keep,za⟩
-    · subst z
-      by_cases inside : i = a ∨ i = b
-      · exact (ne (by simp [bmap,inside])).elim
-      · have ai : a ≠ i := fun e => inside (Or.inl e.symm)
-        have bi : b ≠ i := fun e => inside (Or.inr e.symm)
-        have ea := same a (by simp [Bold]) ai
-        have eb := same b (by simp [Bold]) bi
-        simp [binary_bit c dr,binary_bit c dq,ea,eb]
-    · apply same z (Finset.mem_insert_of_mem (Finset.mem_insert_of_mem zt))
-      intro eq
-      subst z
-      by_cases inside : i = a ∨ i = b
-      · rcases inside with rfl | rfl
-        · exact an zt
-        · exact bn zt
-      · exact ne (by simp [bmap,inside])
-    · subst z
-      apply same b (by simp [Bold])
-      intro bi
-      have drop := goneB bi.symm
-      simp [keep] at drop
-    · subst z
-      apply same a (by simp [Bold])
-      intro ai
-      have drop := goneA ai.symm
-      simp [keep] at drop
-  refine ⟨⟨dr,q,dq,different,others⟩,?_⟩
-  have change := vary child dr dq different others
-  by_cases ia : i = a
-  · subst i
-    have eb := same b (by simp [Bold]) ab.symm
-    have g : bop c (a.testBit row) (b.testBit row) ≠ bop c (a.testBit q) (b.testBit row) := by
-      simpa [bmap,binary_bit c dr,binary_bit c dq,←eb] using change
-    have fact := changeLeft c _ _ _ g
-    exact ⟨by simpa [bmap,binary_bit c dr] using fact.2, fun _ => fact.1, fun h => (ab h).elim⟩
-  · by_cases ib : i = b
-    · subst i
-      have ea := same a (by simp [Bold]) ab
-      have g : bop c (a.testBit row) (b.testBit row) ≠ bop c (a.testBit row) (b.testBit q) := by
-        simpa [bmap,binary_bit c dr,binary_bit c dq,←ea] using change
-      have fact := changeRight c _ _ _ g
-      exact ⟨by simpa [bmap,binary_bit c dr] using fact.2, fun h => (ia h).elim, fun _ => fact.1⟩
-    · exact ⟨by simp [bmap,ia,ib], fun h => (ia h).elim, fun h => (ib h).elim⟩
-private theorem binaryCore {d out a b c ka kb tail k s} (ab : a ≠ b)
-    (an : a ∉ tail) (bn : b ∉ tail) (fresh : gateOut d c a b ∉ Bold a b tail)
-    (child : Run d out s (Bkid d a b c ka kb tail))
-    (pal : Palette (Clash d out (Bkid d a b c ka kb tail)) (Bkid d a b c ka kb tail) k) :
-    Palette (Clash d out (Bold a b tail)) (core a b ka kb tail) k := by
-  let K := core a b ka kb tail
-  have before (i : Nat) (hi : i ∈ K) : i ∈ Bold a b tail := by
-    rcases core_mem.mp hi with ti | ⟨_,eb⟩ | ⟨_,ea⟩
-    · exact Finset.mem_insert_of_mem (Finset.mem_insert_of_mem ti)
-    · simp [Bold,eb]
-    · simp [Bold,ea]
-  have dropA (i : Nat) (hi : i ∈ K) : i = a → ka = false := by
-    rintro rfl
-    rcases core_mem.mp hi with ti | ⟨_,eb⟩ | ⟨dropped,_⟩
-    · exact (an ti).elim
-    · exact (ab eb).elim
-    · exact dropped
-  have dropB (i : Nat) (hi : i ∈ K) : i = b → kb = false := by
-    rintro rfl
-    rcases core_mem.mp hi with ti | ⟨dropped,_⟩ | ⟨_,ea⟩
-    · exact (bn ti).elim
-    · exact dropped
-    · exact (ab ea.symm).elim
-  have other (v w : Nat) (hv : v ∈ K) (ne : v ≠ w) (vi : v = a ∨ v = b)
-      (wi : w = a ∨ w = b) {r} (sv : Sense d out (Bold a b tail) v r) : w.testBit r = c := by
-    have tr := binaryLift ab an bn (dropA v hv) (dropB v hv) child sv
-    rcases vi with va | vb <;> rcases wi with wa | wb
-    · exact (ne (va.trans wa.symm)).elim
-    · exact wb ▸ tr.2.2.1 va
-    · exact wa ▸ tr.2.2.2 vb
-    · exact (ne (vb.trans wb.symm)).elim
-  apply pullPalette (bmap d a b c) _ _ pal
-  · intro i hi
-    by_cases inside : i = a ∨ i = b
-    · simp [bmap,inside,Bkid]
-    · have ti : i ∈ tail := by
-        rcases core_mem.mp hi with ti | ⟨_,eb⟩ | ⟨_,ea⟩
-        · exact ti
-        · exact (inside (Or.inr eb)).elim
-        · exact (inside (Or.inl ea)).elim
-      exact binary_members.mpr (by simp [bmap,inside,ti])
-  · intro i hi j hj edge
-    apply mapClash (K:=K) (bmap d a b c) _ _ _ hi hj edge
-    · intro v hv w hw oldEdge
-      by_cases vi : v = a ∨ v = b <;> by_cases wi : w = a ∨ w = b
-      · obtain ⟨ne,p,q,vp,wp,vq,wq,contr⟩ := oldEdge
-        have sv := (other w v hw ne.symm wi vi wp).trans (other w v hw ne.symm wi vi wq).symm
-        have sw := (other v w hv ne vi wi vp).trans (other v w hv ne vi wi vq).symm
-        exact (contr.elim (fun h => h sv) (fun h => h sw)).elim
-      · simp [bmap,vi,wi]
-        exact fun eq => fresh (eq ▸ before w hw)
-      · simp [bmap,vi,wi]
-        exact fun eq => fresh (eq.symm ▸ before v hv)
-      · simpa [bmap,vi,wi] using oldEdge.1
-    · intro v hv p sp
-      exact (binaryLift ab an bn (dropA v hv) (dropB v hv) child sp).1
-    · intro v hv p q sp sq neq
-      have ep := (binaryLift ab an bn (dropA v hv) (dropB v hv) child sp).2.1
-      have eq := (binaryLift ab an bn (dropA v hv) (dropB v hv) child sq).2.1
-      simpa [ep,eq] using neq
-inductive BinRun (d out : Nat) : Nat → Finset Nat → Prop
-  | done : BinRun d out 0 {out}
-  | unary {b tail} (a : Nat) (keep : Bool) (an : a ∉ tail)
-      (fresh : inverter d a ∉ insert a tail) (useful : Nonconstant d (inverter d a))
-      (child : BinRun d out b (insert (inverter d a) (optional tail keep a))) :
-      BinRun d out b (insert a tail)
-  | binary {n tail} (a b : Nat) (c ka kb : Bool) (ab : a ≠ b) (an : a ∉ tail) (bn : b ∉ tail)
-      (fresh : gateOut d c a b ∉ insert a (insert b tail)) (useful : Nonconstant d (gateOut d c a b))
-      (child : BinRun d out n (insert (gateOut d c a b) (optional (optional tail kb b) ka a))) :
-      BinRun d out (n+1) (insert a (insert b tail))
-theorem BinRun.oldRun {d out n S} (h : BinRun d out n S) : ∃ s, Run d out s S := by
-  induction h with
-  | done => exact ⟨0,.done⟩
-  | unary a keep an fresh u _ ih =>
-    obtain ⟨s,run⟩ := ih
-    exact ⟨s+1,.unary a keep an fresh u run⟩
-  | binary a b c ka kb ab an bn fresh u _ ih =>
-    obtain ⟨s,run⟩ := ih
-    exact ⟨s+1,.binary a b c ka kb ab an bn fresh u run⟩
-theorem binRun_of_run {d out s S} (h : Run d out s S) : ∃ b ≤ s, BinRun d out b S := by
-  induction h with
-  | done => exact ⟨0,le_rfl,.done⟩
-  | unary a keep an fresh u _ ih =>
-    obtain ⟨b,le,run⟩ := ih
-    exact ⟨b,by omega,.unary a keep an fresh u run⟩
-  | binary a b c ka kb ab an bn fresh u _ ih =>
-    obtain ⟨m,le,run⟩ := ih
-    exact ⟨m+1,by omega,.binary a b c ka kb ab an bn fresh u run⟩
-private theorem noLoop (d out : Nat) (S : Finset Nat) : ∀ i, ¬Clash d out S i i :=
-  fun _ h => h.1 rfl
-theorem BinRun.color {d out b S} (h : BinRun d out b S) :
-    ∃ k, Palette (Clash d out S) S k ∧ k + S.card ≤ b + 2 := by
-  induction h with
-  | done =>
-    refine ⟨1,⟨fun _ => 0,by simp,?_⟩,by simp⟩
-    intro i hi j hj e
-    have eq := (Finset.mem_singleton.mp hi).trans (Finset.mem_singleton.mp hj).symm
-    exact (e.1 eq).elim
-  | @unary b tail a keep an fresh _ _ ih =>
-    obtain ⟨k,pal,lb⟩ := ih
-    have hcore := unaryCore (d:=d) (a:=a) (keep:=keep) an fresh pal
-    have nt : inverter d a ∉ tail := fun hi => fresh (Finset.mem_insert_of_mem hi)
-    have na : inverter d a ≠ a := fun e => fresh (by rw [e]; exact Finset.mem_insert_self _ _)
+def b5 (d:Nat) (conj:Bool) (a b:Nat):Nat :=
+ if conj then (a&&&b)&&&d else (a|||b)&&&d
+def b6 (d a:Nat):Nat:=d^^^(d&&&a)
+def g4 (d a:Nat):Prop:=a&&&d=a
+def c6 (d a:Nat):Prop:=a≠0/\a≠d
+def b3 (s:Finset Nat) (keep:Bool) (a:Nat):Finset Nat :=
+ if keep then insert a s else s
+inductive Run (d out:Nat):Nat->Finset Nat->Prop
+ | done:Run d out 0 {out}
+ | unary {s:Nat} {tail:Finset Nat} (a:Nat) (keep:Bool)
+  (notTail:a∉tail) (fresh:b6 d a∉insert a tail)
+  (useful:c6 d (b6 d a))
+  (c9:Run d out s (insert (b6 d a) (b3 tail keep a))) :
+  Run d out (s+1) (insert a tail)
+ | binary {s:Nat} {tail:Finset Nat} (a b:Nat) (conj ka kb:Bool)
+  (distinct:a≠b) (aNew:a∉tail) (bNew:b∉tail)
+  (fresh:b5 d conj a b∉insert a (insert b tail))
+  (useful:c6 d (b5 d conj a b))
+  (c9:Run d out s (insert (b5 d conj a b) (b3 (b3 tail kb b) ka a))) :
+  Run d out (s+1) (insert a (insert b tail))
+inductive Read (d:Nat) (bank:List Nat):Nat->Prop
+ | zero:Read d bank 0
+ | full:Read d bank d
+ | mem {a:Nat}:a∈bank->Read d bank a
+theorem Read.old {d v:Nat} {bank:List Nat} (r:Read d bank v) (nc:c6 d v):v∈bank:=by
+ cases r with
+ | zero=>exact (nc.1 rfl).elim
+ | full=>exact (nc.2 rfl).elim
+ | mem h=>exact h
+theorem Read.valid {d v:Nat} {bank:List Nat} (r:Read d bank v) (all:∀ x∈bank,g4 d x):g4 d v:=by
+ cases r with
+ | zero=>simp [g4]
+ | full=>simp [g4]
+ | mem hv=>exact all _ hv
+theorem gh (d a b:Nat) (conj:Bool):g4 d (b5 d conj a b):=by
+ cases conj <;> simp [g4,b5,Nat.and_assoc,Nat.and_self]
+theorem gv (d a:Nat):g4 d (b6 d a):=by
+ apply Nat.eq_of_testBit_eq;intro i;simp only [g4,b6,Nat.testBit_and,Nat.testBit_xor]
+ cases d.testBit i <;> cases a.testBit i <;> decide
+theorem cc {d a:Nat} (nc:c6 d (b6 d a)):c6 d a:=by
+ constructor
+ · intro e
+   apply nc.2;simp [e,b6]
+ · intro e
+   apply nc.1;simp [e,b6]
+theorem gm (d a:Nat):(d|||a)&&&d=d:=by
+ apply Nat.eq_of_testBit_eq;intro i;simp only [Nat.testBit_and,Nat.testBit_or]
+ cases d.testBit i <;> simp
+theorem cr {d a b:Nat} (cmp:Bool) (ha:g4 d a) (hb:g4 d b):c6 d (b5 d cmp a b)->a=0\/a=d\/b=0\/b=d\/a=b->b5 d cmp a b=a\/b5 d cmp a b=b:=by
+ unfold g4 at ha hb;intro nc h
+ rcases h with h | h | h | h | h
+ · subst a
+   cases cmp
+   · exact Or.inr (by simpa [b5] using hb)
+   · exact (nc.1 (by simp [b5])).elim
+ · subst a
+   cases cmp
+   · exact (nc.2 (by simp [b5,gm])).elim
+   · exact Or.inr (by rw [b5,if_pos rfl,Nat.and_comm d b,hb,hb])
+ · subst b
+   cases cmp
+   · exact Or.inl (by simpa [b5] using ha)
+   · exact (nc.1 (by simp [b5])).elim
+ · subst b
+   cases cmp
+   · exact (nc.2 (by simp [b5,Nat.or_comm a d,gm])).elim
+   · exact Or.inl (by simpa [b5] using ha)
+ · subst b
+   cases cmp <;> exact Or.inl (by simpa [b5] using ha)
+inductive Step (d:Nat) (old:List Nat):Nat->Prop
+ | existing {a:Nat}:Read d old a->Step d old a
+ | unary {a:Nat}:Read d old a->Step d old (b6 d a)
+ | binary {a b:Nat} (conj:Bool):Read d old a->Read d old b->Step d old (b5 d conj a b)
+theorem Step.valid {d z:Nat} {bank:List Nat} (h:Step d bank z) (all:∀ x∈bank,g4 d x):g4 d z:=by
+ cases h with
+ | existing a=>exact a.valid all
+ | unary a=>exact gv _ _
+ | binary conj a b=>exact gh _ _ _ _
+theorem gl {S:Finset Nat} {a z:Nat} (hz:z∈S) (ha:a≠z):b3 ((S.erase z).erase a) (decide (a∈S)) a=S.erase z:=by
+ ext x
+ by_cases i:a∈S
+ · by_cases e:x=a
+   · subst x
+     simp [b3,i,ha]
+   · simp [b3,i,e]
+ · have no:a∉S.erase z:=fun hm=>i (Finset.mem_of_mem_erase hm)
+   simp [b3,i,Finset.erase_eq_of_notMem no]
+theorem pull {d b4 z s:Nat} {bank:List Nat} {S:Finset Nat} (all:∀ a∈bank,g4 d a) (h:Step d bank z) (contains:∀ x∈S,x∈z :: bank) (nz:∀ x∈S,c6 d x) (run:Run d b4 s S):∃ q R,q<=s+1/\(∀ x∈R,x∈bank)/\(∀ x∈R,c6 d x)/\Run d b4 q R:=by
+ by_cases old:z∈bank
+ · exact ⟨s,S,by omega,fun x hx=>by
+    rcases List.mem_cons.mp (contains x hx) with rfl | hm
+    · exact old
+    · exact hm,nz,run⟩
+ by_cases active:z∈S
+ · have useful:=nz z active
+   have prev (w:Nat) (hw:w∈S.erase z):w∈bank:=by
+    rcases List.mem_cons.mp (contains w (Finset.mem_of_mem_erase hw)) with eq | hm
+    · exact ((Finset.mem_erase.mp hw).1 eq).elim
+    · exact hm
+   cases h with
+   | existing r=>exact (old (r.old useful)).elim
+   | unary r =>
+    rename_i a;have nna:=cc useful;have ma:=r.old nna
+    have az:a≠b6 d a:=fun eq=>old ((congrArg (fun x:Nat=>x∈bank) eq).mp ma)
+    let R:=(S.erase (b6 d a)).erase a;refine ⟨s+1,insert a R,le_rfl,?_,?_,?_⟩
+    · intro x hx
+      rcases Finset.mem_insert.mp hx with rfl | hi
+      · exact ma
+      · exact prev x (Finset.mem_of_mem_erase hi)
+    · intro x hx
+      rcases Finset.mem_insert.mp hx with rfl | hi
+      · exact nna
+      · exact nz _ (Finset.mem_of_mem_erase (Finset.mem_of_mem_erase hi))
+    · refine Run.unary a (decide (a∈S)) (by simp [R]) (by simp [R,Ne.symm az]) useful ?_
+      rw [show b3 R (decide (a∈S)) a=S.erase (b6 d a) from gl active az,
+       Finset.insert_erase active]
+      exact run
+   | binary cmp ra rb =>
+    rename_i a b;have va:=ra.valid all;have vb:=rb.valid all
+    have clean:¬ (a=0\/a=d\/b=0\/b=d\/a=b):=by
+     intro hs
+     rcases cr cmp va vb useful hs with eq | eq
+     · have na:c6 d a:=eq▸useful
+       exact old (eq.symm▸ra.old na)
+     · have nb:c6 d b:=eq▸useful
+       exact old (eq.symm▸rb.old nb)
+    push Not at clean
+    have ma:=ra.old ⟨clean.1,clean.2.1⟩;have mb:=rb.old ⟨clean.2.2.1,clean.2.2.2.1⟩;let r:=b5 d cmp a b
+    have an:a≠r:=fun eq=>old ((congrArg (fun x:Nat=>x∈bank) eq).mp ma)
+    have bn:b≠r:=fun eq=>old ((congrArg (fun x:Nat=>x∈bank) eq).mp mb)
+    let R:=((S.erase r).erase a).erase b;refine ⟨s+1,insert a (insert b R),le_rfl,?_,?_,?_⟩
+    · intro x hx
+      rcases Finset.mem_insert.mp hx with rfl | hm
+      · exact ma
+      rcases Finset.mem_insert.mp hm with rfl | hm
+      · exact mb
+      exact prev _ (Finset.mem_of_mem_erase (Finset.mem_of_mem_erase hm))
+    · intro x hx
+      rcases Finset.mem_insert.mp hx with rfl | hm
+      · exact ⟨clean.1,clean.2.1⟩
+      rcases Finset.mem_insert.mp hm with rfl | hm
+      · exact ⟨clean.2.2.1,clean.2.2.2.1⟩
+      exact nz _ (Finset.mem_of_mem_erase (Finset.mem_of_mem_erase (Finset.mem_of_mem_erase hm)))
+    · refine Run.binary a b cmp (decide (a∈S)) (decide (b∈S))
+       clean.2.2.2.2 (by simp [R]) (by simp [R]) (by simp [R,r,Ne.symm an,Ne.symm bn]) useful ?_
+      change Run d b4 s (insert r (b3 (b3 R (decide (b∈S)) b) (decide (a∈S)) a))
+      have restoreB:b3 R (decide (b∈S)) b=(S.erase r).erase a:=by
+       by_cases hb:b∈S
+       · have hb':b∈(S.erase r).erase a :=
+          Finset.mem_erase.mpr ⟨Ne.symm clean.2.2.2.2,Finset.mem_erase.mpr ⟨bn,hb⟩⟩
+         rw [b3,if_pos (by simpa only [decide_eq_true_eq] using hb)]
+         exact Finset.insert_erase hb'
+       · have absent:b∉(S.erase r).erase a:=fun hm=>hb (Finset.mem_of_mem_erase (Finset.mem_of_mem_erase hm))
+         simp [b3,hb,R,Finset.erase_eq_of_notMem absent]
+      rw [restoreB,gl active an,Finset.insert_erase active];exact run
+ · refine ⟨s,S,by omega,fun x hx => ?_,nz,run⟩
+   rcases List.mem_cons.mp (contains x hx) with eq | h
+   · exact (active (eq▸hx)).elim
+   · exact h
+end b0
+namespace b0
+theorem Run.agree {d out s:Nat} {ws:Finset Nat} (run:Run d out s ws) (p n:Nat) (pd:d.testBit p=d.testBit n) (agree:∀ w∈ws,w.testBit p=w.testBit n):out.testBit p=out.testBit n:=by
+ induction run with
+ | done=>exact agree _ (Finset.mem_singleton_self _)
+ | unary a keep an fresh good c9 ih =>
+  apply ih;intro z hz
+  rcases Finset.mem_insert.mp hz with rfl | hz
+  · have h:=agree a (Finset.mem_insert_self _ _)
+    simp only [b6,Nat.testBit_xor,Nat.testBit_and,pd,h]
+  · apply agree
     cases keep
-    · refine ⟨k,?_,?_⟩
-      · simpa [Uold,CircuitNormalization.optional] using hcore
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,nt] at lb ⊢
-        omega
-    · refine ⟨k+1,?_,?_⟩
-      · have ext := addColor (noLoop _ _ _) hcore a
-        simpa [Uold,CircuitNormalization.optional] using ext
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,nt,na] at lb ⊢
-        omega
-  | @binary n tail a b c ka kb ab an bn fresh _ child ih =>
-    obtain ⟨k,pal,lb⟩ := ih
-    obtain ⟨s,run⟩ := child.oldRun
-    have hcore := binaryCore (d:=d) (a:=a) (b:=b) (ka:=ka) (kb:=kb) ab an bn fresh run pal
-    have nt : gateOut d c a b ∉ tail := fun h => fresh (Finset.mem_insert_of_mem (Finset.mem_insert_of_mem h))
-    have ha : gateOut d c a b ≠ a := fun e => fresh (by rw [e]; exact Finset.mem_insert_self _ _)
-    have hb : gateOut d c a b ≠ b := fun e => fresh (by rw [e]; simp)
-    cases ka <;> cases kb
-    · refine ⟨k,?_,?_⟩
-      · simpa [Bold,core,CircuitNormalization.optional] using hcore
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,bn,ab,nt] at lb ⊢
-        omega
-    · refine ⟨k+1,?_,?_⟩
-      · have ext := addColor (noLoop _ _ _) hcore b
-        simpa [Bold,core,CircuitNormalization.optional,Finset.insert_comm] using ext
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,bn,ab,nt,hb] at lb ⊢
-        omega
-    · refine ⟨k+1,?_,?_⟩
-      · have ext := addColor (noLoop _ _ _) hcore a
-        simpa [Bold,core,CircuitNormalization.optional] using ext
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,bn,ab,nt,ha] at lb ⊢
-        omega
-    · refine ⟨k+2,?_,?_⟩
-      · have ext := addColor (noLoop _ _ _) (addColor (noLoop _ _ _) hcore b) a
-        simpa [Bold,core,CircuitNormalization.optional] using ext
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,bn,ab,nt,ha,hb] at lb ⊢
-        omega
-theorem circuit_palette {C : Circuit} (fan : FanInTwo C)
-    {d out k : Nat} {raw : List Nat} {sample : Fin k → List Bool}
-    (domain : ∀ i, d.testBit i = true ↔ i < k) (rawValid : ∀ v ∈ raw, Valid d v)
-    (rawBits : ∀ i, raw.map (·.testBit i.val) = sample i)
-    (target : ∀ i, C.eval (sample i) = out.testBit i.val)
-    (masked : Valid d out) (nontrivial : Nonconstant d out) :
-    ∃ S : Finset Nat, (∀ x ∈ S, x ∈ raw) ∧ ∃ m,
-      Palette (Clash d out S) S m ∧ m + S.card ≤ C.size + 2 := by
-  obtain ⟨s,S,sc,sub,run⟩ := circuit_run fan domain rawValid rawBits target masked nontrivial
-  obtain ⟨b,bs,count⟩ := binRun_of_run run
-  obtain ⟨m,pal,le⟩ := count.color
-  exact ⟨S,sub,m,pal,by omega⟩
-end Petersen1887.LiveSensitivity
-namespace SixInputPrefix
-open CircuitNormalization
+    · exact Finset.mem_insert_of_mem hz
+    · exact hz
+ | binary a b conj ka kb ab an bn fresh good c9 ih =>
+  apply ih;intro z hz
+  rcases Finset.mem_insert.mp hz with rfl | hz
+  · have ha:=agree a (Finset.mem_insert_self _ _)
+    have hb:=agree b (Finset.mem_insert_of_mem (Finset.mem_insert_self _ _))
+    cases conj <;> simp [b5,Nat.testBit_and,Nat.testBit_or,pd,ha,hb]
+  · apply agree
+    cases ka <;> cases kb <;> simp only [b3,Bool.false_eq_true,ite_false,ite_true] at hz
+    · exact Finset.mem_insert_of_mem (Finset.mem_insert_of_mem hz)
+    · exact Finset.mem_insert_of_mem hz
+    · rcases Finset.mem_insert.mp hz with rfl | ht
+      · exact Finset.mem_insert_self _ _
+      · exact Finset.mem_insert_of_mem (Finset.mem_insert_of_mem ht)
+    · exact hz
+inductive f2 (d:Nat) (h4:List Nat):Nat->List Nat->Prop
+ | raw:f2 d h4 0 h4
+ | step {p:Nat} {bank:List Nat} {z:Nat} :
+  f2 d h4 p bank->Step d bank z->f2 d h4 (p+1) (z :: bank)
+theorem f2.valid {d p:Nat} {h4 bank:List Nat} (h:f2 d h4 p bank) (raw:∀ z∈h4,g4 d z):∀ x∈bank,g4 d x:=by
+ induction h with
+ | raw=>exact raw
+ | step _ new ih =>
+  intro z hz
+  rcases List.mem_cons.mp hz with rfl | inBank
+  · exact new.valid ih
+  · exact ih _ inBank
+theorem f2.reduce {d p s b4:Nat} {h4 bank:List Nat} {S:Finset Nat} (h:f2 d h4 p bank) (raw:∀ z∈h4,g4 d z) (active:∀ x∈S,x∈bank) (nontrivial:∀ x∈S,c6 d x) (run:Run d b4 s S):∃ q R,q<=p+s/\(∀ x∈R,x∈h4)/\Run d b4 q R:=by
+ induction h generalizing s S with
+ | raw=>exact ⟨s,S,by simp,active,run⟩
+ | step prev new ih =>
+  obtain ⟨q,R,cost,support,nt,short⟩ :=
+   pull (prev.valid raw) new active nontrivial run
+  obtain ⟨r,T,smaller,atRoot,final⟩:=ih support nt short
+  exact ⟨r,T,by omega,atRoot,final⟩
+end b0
+namespace b0
 open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
-open Petersen1887.LiveSensitivity
-inductive TwoRun (d out : Nat) : Nat → Nat → Finset Nat → Prop
-  | done : TwoRun d out 0 0 {out}
-  | unary {s u : Nat} {tail : Finset Nat} (a : Nat) (keep : Bool)
-      (notTail : a ∉ tail) (fresh : inverter d a ∉ insert a tail)
-      (useful : Nonconstant d (inverter d a))
-      (child : TwoRun d out s u (insert (inverter d a) (optional tail keep a))) :
-      TwoRun d out s (u+1) (insert a tail)
-  | binary {s u : Nat} {tail : Finset Nat} (a b : Nat) (conj ka kb : Bool)
-      (distinct : a ≠ b) (aNew : a ∉ tail) (bNew : b ∉ tail)
-      (fresh : gateOut d conj a b ∉ insert a (insert b tail))
-      (useful : Nonconstant d (gateOut d conj a b))
-      (child : TwoRun d out s u (insert (gateOut d conj a b) (optional (optional tail kb b) ka a))) :
-      TwoRun d out (s+1) u (insert a (insert b tail))
-theorem TwoRun.binRun {d out b u : Nat} {S : Finset Nat} (r : TwoRun d out b u S) :
-    BinRun d out b S := by
-  induction r with
-  | done => exact .done
-  | unary a k na fresh useful _ ih => exact .unary a k na fresh useful ih
-  | binary a b op ka kb ne na nb fresh useful _ ih =>
-    exact .binary a b op ka kb ne na nb fresh useful ih
-theorem countRun {d out s : Nat} {S : Finset Nat} (r : Run d out s S) :
-    ∃ b u, b + u = s ∧ TwoRun d out b u S := by
-  induction r with
-  | done => exact ⟨0,0,rfl,.done⟩
-  | unary a k na fresh useful _ ih =>
-    obtain ⟨b,u,count,run⟩ := ih
-    exact ⟨b,u+1,by omega,.unary a k na fresh useful run⟩
-  | binary a b op ka kb ne na nb fresh useful _ ih =>
-    obtain ⟨bb,u,count,run⟩ := ih
-    exact ⟨bb+1,u,by omega,.binary a b op ka kb ne na nb fresh useful run⟩
-theorem root_live {d out s : Nat} {raw : List Nat} {S : Finset Nat}
-    (r : Run d out s S) (sub : ∀ w ∈ S, w ∈ raw)
-    (essential : ∀ x ∈ raw, ∃ i j, d.testBit i = d.testBit j ∧ out.testBit i ≠ out.testBit j ∧
-      ∀ w ∈ raw, w ≠ x → w.testBit i = w.testBit j) : S = raw.toFinset := by
-  ext x
-  simp only [List.mem_toFinset]
-  refine ⟨sub x, fun xraw => ?_⟩
-  by_contra missing
-  obtain ⟨i,j,dom,diff,other⟩ := essential x xraw
-  exact diff (r.agree i j dom (fun w hw => other w (sub w hw) (fun eq => missing (eq ▸ hw))))
-def isStrictAsc : List Nat → Bool
-  | [] => true
-  | [_] => true
-  | a :: b :: rest => Nat.blt a b && isStrictAsc (b :: rest)
-theorem blt_lt {a b : Nat} (h : Nat.blt a b = true) : a < b := Nat.le_of_ble_eq_true h
-theorem ble_le {a b : Nat} (h : Nat.ble a b = true) : a ≤ b := Nat.le_of_ble_eq_true h
-theorem not_isEmpty_ne_nil {l : List Nat} (h : (!l.isEmpty) = true) : l ≠ [] := by
-  cases l <;> simp at h ⊢
-private theorem isStrictAsc_lt_all {a : Nat} {l : List Nat} (h : isStrictAsc (a :: l) = true) :
-    ∀ x ∈ l, a < x := by
-  induction l generalizing a with
-  | nil => intro x hx; cases hx
-  | cons b rest ih =>
-    simp only [isStrictAsc, Bool.and_eq_true] at h
-    have hab : a < b := blt_lt h.1
-    intro x hx
-    cases List.mem_cons.mp hx with
-    | inl eq => subst eq; exact hab
-    | inr mem => exact Nat.lt_trans hab (ih h.2 x mem)
-theorem isStrictAsc_nodup {l : List Nat} (h : isStrictAsc l = true) : l.Nodup := by
-  induction l with
-  | nil => exact List.nodup_nil
-  | cons a rest ih =>
-    cases rest with
-    | nil => exact List.nodup_cons.mpr ⟨by simp, List.nodup_nil⟩
-    | cons b tail =>
-      have hlt := isStrictAsc_lt_all h
-      simp only [isStrictAsc, Bool.and_eq_true] at h
-      exact List.nodup_cons.mpr ⟨fun mem => Nat.lt_irrefl a (hlt a mem), ih h.2⟩
-theorem isStrictAsc_tail {a : Nat} {l : List Nat} (h : isStrictAsc (a :: l) = true) : isStrictAsc l = true := by
-  cases l with
-  | nil => rfl
-  | cons b rest => simp only [isStrictAsc, Bool.and_eq_true] at h; exact h.2
-theorem isStrictAsc_cons_of_lt_all {a : Nat} {l : List Nat}
-    (hlt : ∀ x ∈ l, a < x) (hl : isStrictAsc l = true) : isStrictAsc (a :: l) = true := by
-  cases l with
-  | nil => rfl
-  | cons b rest =>
-    have hab : a < b := hlt b (List.mem_cons_self ..)
-    have hblt : Nat.blt a b = true := Nat.ble_eq_true_of_le hab
-    simp [isStrictAsc, hblt, hl]
-def maskWords : List Nat → Nat → List Nat
-  | [], _ => []
-  | w :: ws, m => if m == 0 then [] else if (m &&& 1) == 1 then w :: maskWords ws (m >>> 1) else maskWords ws (m >>> 1)
-theorem maskWords_sub {ws : List Nat} {m : Nat} : ∀ x ∈ maskWords ws m, x ∈ ws := by
-  induction ws generalizing m with
-  | nil => intro x hx; cases hx
-  | cons w ws ih =>
-    intro x hx
-    simp only [maskWords] at hx
-    split at hx
-    · cases hx
-    · split at hx
-      · cases List.mem_cons.mp hx with
-        | inl h => subst h; exact List.mem_cons_self ..
-        | inr h => exact List.mem_cons_of_mem w (ih x h)
-      · exact List.mem_cons_of_mem w (ih x hx)
-theorem maskWords_strictAsc {ws : List Nat} {m : Nat} (h : isStrictAsc ws = true) :
-    isStrictAsc (maskWords ws m) = true := by
-  induction ws generalizing m with
-  | nil => rfl
-  | cons w ws ih =>
-    simp only [maskWords]
-    split
-    · rfl
-    · split
-      · apply isStrictAsc_cons_of_lt_all
-        · intro x hx; exact isStrictAsc_lt_all h x (maskWords_sub x hx)
-        · exact ih (isStrictAsc_tail h)
-      · exact ih (isStrictAsc_tail h)
-def full : Nat := 18446744073709551615
-def target : Nat := 18085311443111553536
-def roots : List Nat := [12297829382473034410,14757395258967641292,17361641481138401520,
-  18374966859414961920,18446462603027742720,18446744069414584320]
-def sample (r : Fin 64) : List Bool := List.ofFn (fun i : Fin 6 => r.val.testBit i.val)
-private theorem dom : ∀ i, full.testBit i = true ↔ i < 64 := by
-  intro i
-  have mask : full = 2^64 - 1 := by decide
-  rw [mask,Nat.testBit_two_pow_sub_one]
-  simp
+def d3 (d:Nat) (w:List Nat) (g:Gate):Nat :=
+ match g.op,g.inputs with
+ | .and,[]=>d
+ | .or,[]=>0
+ | .not,l=>b6 d (w.getD (l.headD w.length) 0)
+ | .and,[i]=>w.getD i 0
+ | .or,[i]=>w.getD i 0
+ | .and,i :: j :: _=>b5 d true (w.getD i 0) (w.getD j 0)
+ | .or,i :: j :: _=>b5 d false (w.getD i 0) (w.getD j 0)
+ | _,_=>0
+theorem h5 (d:Nat) {w bank:List Nat} (inBank:∀ x∈w,x∈bank) (i:Nat):Read d bank (w.getD i 0):=by
+ by_cases hi:i < w.length
+ · rw [List.getD_eq_getElem _ _ hi]
+   exact .mem (inBank _ (List.getElem_mem _))
+ · rw [List.getD_eq_default _ _ (by omega)]
+   exact .zero
+theorem cp (d:Nat) {w bank:List Nat} (inBank:∀ x∈w,x∈bank) (g:Gate):Step d bank (d3 d w g):=by
+ cases op:g.op
+ all_goals try exact .existing .zero
+ case and =>
+  rcases h:g.inputs with _ | ⟨i,_ | ⟨j,js⟩⟩
+  · simpa [d3,op,h] using (Step.existing Read.full:Step d bank d)
+  · simpa [d3,op,h] using Step.existing (h5 d inBank i)
+  · simpa [d3,op,h] using Step.binary true (h5 d inBank i) (h5 d inBank j)
+ case or =>
+  rcases h:g.inputs with _ | ⟨i,_ | ⟨j,js⟩⟩
+  · simpa [d3,op,h] using (Step.existing Read.zero:Step d bank 0)
+  · simpa [d3,op,h] using Step.existing (h5 d inBank i)
+  · simpa [d3,op,h] using Step.binary false (h5 d inBank i) (h5 d inBank j)
+ case not =>
+  simpa [d3,op] using Step.unary (h5 d inBank (g.inputs.headD w.length))
+ all_goals simpa [d3,op] using (Step.existing Read.zero:Step d bank 0)
+def l6 (d:Nat) (gs:List Gate) (w:List Nat):List Nat :=
+ gs.foldl (fun l g=>l++[d3 d l g]) w
+theorem w9 (d:Nat) (raw:List Nat) (gs:List Gate):∀ {p:Nat} {w bank:List Nat},f2 d raw p bank->(∀ x∈w,x∈bank)->∃ finished,f2 d raw (p+gs.length) finished/\(∀ x∈l6 d gs w,x∈finished):=by
+ induction gs with
+ | nil=>intro p w bank prev supply; exact ⟨bank,by simpa using prev,supply⟩
+ | cons g gs ih =>
+  intro p w bank prev supply;let out:=d3 d w g;have step:f2 d raw (p+1) (out :: bank) := .step prev (cp d supply g)
+  have kept:∀ x∈w++[out],x∈out :: bank:=by
+   intro x hx
+   rcases List.mem_append.mp hx with hm | h
+   · exact List.mem_cons_of_mem _ (supply _ hm)
+   · simpa only [List.mem_singleton.mp h] using List.mem_cons_self
+  obtain ⟨fin,ready,values⟩:=ih step kept;refine ⟨fin,?_,values⟩
+  rw [show p+(g :: gs).length=p+1 + gs.length from by simp; omega]
+  exact ready
+theorem p5 (w:Option Nat) (k:Nat):(w.getD 0).testBit k=(w.map (·.testBit k)).getD false:=by
+ cases w <;> simp
+theorem dv (d:Nat) (g:Gate) (w:List Nat) (i:Nat) (hi:d.testBit i=true) (hop:g.op∈({GateOp.and,GateOp.or,GateOp.not}:Set GateOp)) (len:g.inputs.length<=2):(d3 d w g).testBit i=g.op.eval (g.inputs.map fun j=>(w.map (·.testBit i)).getD j false):=by
+ simp only [Set.mem_insert_iff,Set.mem_singleton_iff] at hop
+ rcases hop with op | op | op
+ · rcases h:g.inputs with _ | ⟨a,_ | ⟨b,_ | ⟨c,cs⟩⟩⟩
+   · simp [d3,op,h,GateOp.eval,hi]
+   · simp [d3,op,h,GateOp.eval,p5]
+   · simp [d3,b5,op,h,GateOp.eval,Nat.testBit_and,hi,p5]
+   · simp [h] at len
+ · rcases h:g.inputs with _ | ⟨a,_ | ⟨b,_ | ⟨c,cs⟩⟩⟩
+   · simp [d3,op,h,GateOp.eval]
+   · simp [d3,op,h,GateOp.eval,p5]
+   · simp [d3,b5,op,h,GateOp.eval,Nat.testBit_and,Nat.testBit_or,hi,p5]
+   · simp [h] at len
+ · cases h:g.inputs with
+   | nil=>simp [d3,op,h,GateOp.eval,b6,List.getD_eq_default,hi]
+   | cons a rest=>simp [d3,op,h,GateOp.eval,b6,Nat.testBit_xor,Nat.testBit_and,hi,p5]
+theorem bz (d:Nat) (gs:List Gate) (w:List Nat) (i:Nat) (hi:d.testBit i=true) (fan:∀ g∈gs,g.op∈({GateOp.and,GateOp.or,GateOp.not}:Set GateOp)/\g.inputs.length<=2):(l6 d gs w).map (·.testBit i)=(⟨gs,0⟩:Circuit).wires (w.map (·.testBit i)):=by
+ induction gs generalizing w with
+ | nil=>rfl
+ | cons g gs ih =>
+  have good:=fan g List.mem_cons_self
+  change (l6 d gs (w++[d3 d w g])).map (·.testBit i) =
+   (⟨gs,0⟩:Circuit).wires _
+  rw [ih _ (fun t ht=>fan t (List.mem_cons_of_mem _ ht))]
+  simp [dv _ _ _ _ hi good.1 good.2]
+end b0
+namespace b0
+open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
+theorem y9 {C:Circuit} (fan:FanInTwo C) {d out k:Nat} {raw:List Nat} {q5:Fin k->List Bool} (domain:∀ i,d.testBit i=true↔i < k) (rawValid:∀ v∈raw,g4 d v) (rawBits:∀ i,raw.map (·.testBit i.val)=q5 i) (b4:∀ i,C.eval (q5 i)=out.testBit i.val) (masked:g4 d out) (nontrivial:c6 d out):∃ p S,p<=C.size/\(∀ x∈S,x∈raw)/\Run d out p S:=by
+ obtain ⟨bank,arrived,supplies⟩:=w9 d raw C.gates f2.raw (fun _ h=>h)
+ let root:=(l6 d C.gates raw).getD C.output 0
+ have target_eq:root=out:=by
+  apply Nat.eq_of_testBit_eq;intro i
+  by_cases hi:i < k
+  · have step:=bz d C.gates raw i ((domain i).mpr hi) fan
+    have output:=congrArg (fun ws:List Bool=>ws.getD C.output false) step
+    rw [rawBits ⟨i,hi⟩] at output
+    have bits:((l6 d C.gates raw).map (·.testBit i)).getD C.output false=root.testBit i:=by
+     simp [root,p5]
+    rw [bits] at output;exact output.trans (b4 ⟨i,hi⟩)
+  · have off:d.testBit i=false:=by
+     cases e:d.testBit i
+     · rfl
+     · exact (hi ((domain i).mp e)).elim
+    have root_masked:g4 d root:=by
+     by_cases rvalid:C.output < (l6 d C.gates raw).length
+     · apply arrived.valid rawValid
+       apply supplies;dsimp [root];rw [List.getD_eq_getElem _ _ rvalid];exact List.getElem_mem _
+     · have zero:root=0:=List.getD_eq_default _ _ (by omega)
+       simp [g4,zero]
+    have both (a:Nat) (m:g4 d a):a.testBit i=false:=by
+     have h:=congrArg (fun a=>a.testBit i) m
+     simpa [Nat.testBit_and,off] using h.symm
+    exact (both _ root_masked).trans (both _ masked).symm
+ have root_member:root∈bank:=by
+  by_cases rvalid:C.output < (l6 d C.gates raw).length
+  · apply supplies
+    dsimp [root];rw [List.getD_eq_getElem _ _ rvalid];exact List.getElem_mem _
+  · have zero:root=0:=List.getD_eq_default _ _ (by omega)
+    exact (nontrivial.1 (target_eq.symm.trans zero)).elim
+ have active:∀ x∈({out}:Finset Nat),x∈bank:=by
+  intro x hx;rw [Finset.mem_singleton.mp hx,← target_eq];exact root_member
+ have nc:∀ x∈({out}:Finset Nat),c6 d x:=by
+  intro x hx;exact (Finset.mem_singleton.mp hx).symm▸nontrivial
+ obtain ⟨p,S,cost,atRoot,run⟩:=arrived.reduce rawValid active nc Run.done
+ exact ⟨p,S,by simpa [Circuit.size] using cost,atRoot,run⟩
+end b0
+namespace g6.f3
+open b0
+open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
+def f5 (d out:Nat) (src:Finset Nat) (wire row:Nat):Prop :=
+ d.testBit row=true/\∃ q,d.testBit q=true/\out.testBit row≠out.testBit q /\
+  ∀ t∈src,t≠wire->t.testBit row=t.testBit q
+def j5 (d out:Nat) (src:Finset Nat) (i j:Nat):Prop :=
+ i≠j/\∃ x y,f5 d out src i x/\f5 d out src j x /\
+  f5 d out src i y/\f5 d out src j y /\
+  (i.testBit x≠i.testBit y\/j.testBit x≠j.testBit y)
+def l9 (rel:Nat->Nat->Prop) (src:Finset Nat) (k:Nat):Prop :=
+ ∃ c:Nat->Nat,(∀ t∈src,c t < k)/\∀ i∈src,∀ j∈src,rel i j->c i≠c j
+theorem h8 {R:Nat->Nat->Prop} (ir:∀ i,¬R i i) {S k} (h:l9 R S k) (a:Nat):l9 R (insert a S) (k+1):=by
+ obtain ⟨c,lt,diff⟩:=h
+ refine ⟨fun i=>if i=a then k else c i,?_,?_⟩
+ · intro t ht
+   by_cases e:t=a
+   · simp [e]
+   · have mem:=(Finset.mem_insert.mp ht).resolve_left e
+     simpa [e] using Nat.lt_succ_of_lt (lt t mem)
+ · intro i hi j hj hrel
+   by_cases x:i=a <;> by_cases y:j=a
+   · subst i; subst j; exact (ir a hrel).elim
+   · have mem:=(Finset.mem_insert.mp hj).resolve_left y
+     simpa [x,y] using Nat.ne_of_gt (lt j mem)
+   · have mem:=(Finset.mem_insert.mp hi).resolve_left x
+     simpa [x,y] using Nat.ne_of_lt (lt i mem)
+   · simpa [x,y] using diff i ((Finset.mem_insert.mp hi).resolve_left x)
+      j ((Finset.mem_insert.mp hj).resolve_left y) hrel
+theorem m0 {R Q:Nat->Nat->Prop} {A B:Finset Nat} {k:Nat} (mu:Nat->Nat) (mapMem:∀ i∈A,mu i∈B) (mapEdge:∀ i∈A,∀ j∈A,R i j->Q (mu i) (mu j)) (h:l9 Q B k):l9 R A k:=by
+ obtain ⟨c,lt,diff⟩:=h
+ exact ⟨fun i=>c (mu i),fun i hi=>lt _ (mapMem i hi),
+  fun i hi j hj edge=>diff _ (mapMem i hi) _ (mapMem j hj) (mapEdge i hi j hj edge)⟩
+theorem jy {d out s S t r q} (run:Run d out s S) (dr:d.testBit r=true) (dq:d.testBit q=true) (sep:out.testBit r≠out.testBit q) (others:∀ z∈S,z≠t->z.testBit r=z.testBit q):t.testBit r≠t.testBit q:=by
+ intro equ;apply sep;apply run.agree r q (dr.trans dq.symm);intro z hz
+ by_cases e:z=t
+ · simpa [e] using equ
+ · exact others z hz e
+def bop (c a b:Bool):=if c then a&&b else a||b
+theorem d1 {d a b row} (c) (dr:d.testBit row=true):(b5 d c a b).testBit row=bop c (a.testBit row) (b.testBit row):=by
+ cases c <;> simp [b5,bop,dr,Nat.testBit_and,Nat.testBit_or]
+theorem d8 {d a row} (dr:d.testBit row=true):(b6 d a).testBit row = !(a.testBit row):=by
+ simp [b6,dr,Nat.testBit_and,Nat.testBit_xor]
+theorem v4 (c x y b:Bool) (h:bop c x b≠bop c y b):b=c/\bop c x b=x:=by
+ cases c <;> cases x <;> cases y <;> cases b <;> simp_all [bop]
+theorem r8 (c a x y:Bool) (h:bop c a x≠bop c a y):a=c/\bop c a x=x:=by
+ cases c <;> cases a <;> cases x <;> cases y <;> simp_all [bop]
+theorem j4 {tail:Finset Nat} {keep:Bool} {a z:Nat}:z∈b3 tail keep a↔z∈tail\/(keep=true/\z=a):=by
+ cases keep <;> simp [b0.b3,or_comm]
+def t4 (a:Nat) (tail:Finset Nat):=insert a tail
+def x4 (d a:Nat) (keep:Bool) (tail:Finset Nat) :=
+ insert (b6 d a) (b3 tail keep a)
+def g9 (a b:Nat) (tail:Finset Nat):=insert a (insert b tail)
+def q3 (d a b:Nat) (c ka kb:Bool) (tail:Finset Nat) :=
+ insert (b5 d c a b) (b3 (b3 tail kb b) ka a)
+theorem h7 {d a b c ka kb tail v}:v∈q3 d a b c ka kb tail↔v=b5 d c a b\/v∈tail\/(kb=true/\v=b)\/(ka=true/\v=a):=by
+ simp only [q3,Finset.mem_insert,j4,or_assoc]
+theorem j7 {d a keep tail v}:v∈x4 d a keep tail↔v=b6 d a\/v∈tail\/(keep=true/\v=a):=by
+ simp only [x4,Finset.mem_insert,j4]
+theorem r4 {d out:Nat} {S T K:Finset Nat} (mu:Nat->Nat) (inj:∀ i∈K,∀ j∈K,j5 d out S i j->mu i≠mu j) (forward:∀ i∈K,∀ p,f5 d out S i p->f5 d out T (mu i) p) (bits:∀ i∈K,∀ p q,f5 d out S i p->f5 d out S i q->i.testBit p≠i.testBit q->(mu i).testBit p≠(mu i).testBit q) {i j} (hi:i∈K) (hj:j∈K) (edge:j5 d out S i j):j5 d out T (mu i) (mu j):=by
+ have ne:=inj i hi j hj edge;obtain ⟨_,p,q,ip,jp,iq,jq,diff⟩:=edge
+ exact ⟨ne,p,q,forward i hi p ip,forward j hj p jp,forward i hi q iq,forward j hj q jq,
+  diff.imp (bits i hi p q ip iq) (bits j hj p q jp jq)⟩
+def l4 (d a i:Nat):=if i=a then b6 d a else i
+theorem n3 {d out a row i tail keep} (an:a∉tail) (gone:i=a->keep=false) (h:f5 d out (t4 a tail) i row):f5 d out (x4 d a keep tail) (l4 d a i) row:=by
+ obtain ⟨dr,q,dq,sep,same⟩:=h;refine ⟨dr,q,dq,sep,?_⟩;intro z hz ne
+ rcases j7.mp hz with gz | tz | ⟨kept,az⟩
+ · subst z
+   by_cases hit:i=a
+   · exact (ne (by simp [l4,hit])).elim
+   · have base:=same a (by simp [t4]) (Ne.symm hit)
+     simp [d8 dr,d8 dq,base]
+ · apply same z (Finset.mem_insert_of_mem tz)
+   intro e;subst z
+   by_cases hit:i=a
+   · exact an (hit▸tz)
+   · exact ne (by simp [l4,hit])
+ · subst z
+   apply same a (Finset.mem_insert_self _ _);intro h;have v:=gone h.symm;simp [kept] at v
+theorem x5 {d out a tail keep k} (an:a∉tail) (fresh:b6 d a∉t4 a tail) (pal:l9 (j5 d out (x4 d a keep tail)) (x4 d a keep tail) k):l9 (j5 d out (t4 a tail)) (b3 tail (!keep) a) k:=by
+ let K:=b3 tail (!keep) a
+ have gone (i:Nat) (hi:i∈K):i=a->keep=false:=by
+  intro eq;subst i
+  rcases j4.mp hi with inT | ⟨dropped,_⟩
+  · exact (an inT).elim
+  · simpa using dropped
+ have old (i:Nat) (hi:i∈K):i∈t4 a tail:=by
+  rcases j4.mp hi with it | ⟨_,it⟩
+  · exact Finset.mem_insert_of_mem it
+  · exact Finset.mem_insert.mpr (Or.inl it)
+ apply m0 (l4 d a) _ _ pal
+ · intro i hi
+   by_cases hit:i=a
+   · simp [l4,hit,x4]
+   · have it:i∈tail:=(j4.mp hi).resolve_right (fun h=>hit h.2)
+     exact j7.mpr (by simp [l4,hit,it])
+ · intro i hi j hj edge
+   apply r4 (K:=K) (l4 d a) _ _ _ hi hj edge
+   · intro u hu v hv ev
+     have ne:=ev.1
+     by_cases ua:u=a <;> by_cases va:v=a
+     · exact (ne (ua.trans va.symm)).elim
+     · simp [l4,ua,va]
+       exact fun eq=>fresh (eq▸old v hv)
+     · simp [l4,ua,va]
+       exact fun eq=>fresh (eq.symm▸old u hu)
+     · simpa [l4,ua,va] using ne
+   · intro u hu p sp
+     exact n3 an (gone u hu) sp
+   · intro u _ p q sp sq diff
+     by_cases hit:u=a
+     · subst u
+       simpa [l4,d8 sp.1,d8 sq.1] using diff
+     · simpa [l4,hit] using diff
+def h6 (d a b:Nat) (c:Bool) (i:Nat) :=
+ if i=a\/i=b then b5 d c a b else i
+def r7 (a b:Nat) (ka kb:Bool) (tail:Finset Nat) :=
+ b3 (b3 tail (!kb) b) (!ka) a
+theorem k8 {a b ka kb tail i}:i∈r7 a b ka kb tail↔i∈tail\/(kb=false/\i=b)\/(ka=false/\i=a):=by
+ cases ka <;> cases kb <;> simp [r7,j4,or_assoc]
+theorem f9 {d out a b row i tail c ka kb s} (ab:a≠b) (an:a∉tail) (bn:b∉tail) (goneA:i=a->ka=false) (goneB:i=b->kb=false) (c9:Run d out s (q3 d a b c ka kb tail)) (h:f5 d out (g9 a b tail) i row):f5 d out (q3 d a b c ka kb tail) (h6 d a b c i) row/\(h6 d a b c i).testBit row=i.testBit row/\(i=a->b.testBit row=c)/\(i=b->a.testBit row=c):=by
+ obtain ⟨dr,q,dq,different,same⟩:=h;have others:∀ z∈q3 d a b c ka kb tail,z≠h6 d a b c i →
+  z.testBit row=z.testBit q:=by
+  intro z hz ne
+  rcases h7.mp hz with gz | zt | ⟨keep,zb⟩ | ⟨keep,za⟩
+  · subst z
+    by_cases inside:i=a\/i=b
+    · exact (ne (by simp [h6,inside])).elim
+    · have ai:a≠i:=fun e=>inside (Or.inl e.symm)
+      have bi:b≠i:=fun e=>inside (Or.inr e.symm)
+      have ea:=same a (by simp [g9]) ai
+      have eb:=same b (by simp [g9]) bi
+      simp [d1 c dr,d1 c dq,ea,eb]
+  · apply same z (Finset.mem_insert_of_mem (Finset.mem_insert_of_mem zt))
+    intro eq;subst z
+    by_cases inside:i=a\/i=b
+    · rcases inside with rfl | rfl
+      · exact an zt
+      · exact bn zt
+    · exact ne (by simp [h6,inside])
+  · subst z
+    apply same b (by simp [g9])
+    intro bi;have drop:=goneB bi.symm;simp [keep] at drop
+  · subst z
+    apply same a (by simp [g9])
+    intro ai;have drop:=goneA ai.symm;simp [keep] at drop
+ refine ⟨⟨dr,q,dq,different,others⟩,?_⟩;have change:=jy c9 dr dq different others
+ by_cases ia:i=a
+ · subst i
+   have eb:=same b (by simp [g9]) ab.symm
+   have g:bop c (a.testBit row) (b.testBit row)≠bop c (a.testBit q) (b.testBit row):=by
+    simpa [h6,d1 c dr,d1 c dq,←eb] using change
+   have fact:=v4 c _ _ _ g
+   exact ⟨by simpa [h6,d1 c dr] using fact.2,fun _=>fact.1,fun h=>(ab h).elim⟩
+ · by_cases ib:i=b
+   · subst i
+     have ea:=same a (by simp [g9]) ab
+     have g:bop c (a.testBit row) (b.testBit row)≠bop c (a.testBit row) (b.testBit q):=by
+      simpa [h6,d1 c dr,d1 c dq,←ea] using change
+     have fact:=r8 c _ _ _ g
+     exact ⟨by simpa [h6,d1 c dr] using fact.2,fun h=>(ia h).elim,fun _=>fact.1⟩
+   · exact ⟨by simp [h6,ia,ib],fun h=>(ia h).elim,fun h=>(ib h).elim⟩
+theorem v8 {d out a b c ka kb tail k s} (ab:a≠b) (an:a∉tail) (bn:b∉tail) (fresh:b5 d c a b∉g9 a b tail) (c9:Run d out s (q3 d a b c ka kb tail)) (pal:l9 (j5 d out (q3 d a b c ka kb tail)) (q3 d a b c ka kb tail) k):l9 (j5 d out (g9 a b tail)) (r7 a b ka kb tail) k:=by
+ let K:=r7 a b ka kb tail
+ have before (i:Nat) (hi:i∈K):i∈g9 a b tail:=by
+  rcases k8.mp hi with ti | ⟨_,eb⟩ | ⟨_,ea⟩
+  · exact Finset.mem_insert_of_mem (Finset.mem_insert_of_mem ti)
+  · simp [g9,eb]
+  · simp [g9,ea]
+ have dropA (i:Nat) (hi:i∈K):i=a->ka=false:=by
+  rintro rfl
+  rcases k8.mp hi with ti | ⟨_,eb⟩ | ⟨dropped,_⟩
+  · exact (an ti).elim
+  · exact (ab eb).elim
+  · exact dropped
+ have dropB (i:Nat) (hi:i∈K):i=b->kb=false:=by
+  rintro rfl
+  rcases k8.mp hi with ti | ⟨dropped,_⟩ | ⟨_,ea⟩
+  · exact (bn ti).elim
+  · exact dropped
+  · exact (ab ea.symm).elim
+ have other (v w:Nat) (hv:v∈K) (ne:v≠w) (vi:v=a\/v=b)
+  (wi:w=a\/w=b) {r} (sv:f5 d out (g9 a b tail) v r):w.testBit r=c:=by
+  have tr:=f9 ab an bn (dropA v hv) (dropB v hv) c9 sv
+  rcases vi with va | vb <;> rcases wi with wa | wb
+  · exact (ne (va.trans wa.symm)).elim
+  · exact wb▸tr.2.2.1 va
+  · exact wa▸tr.2.2.2 vb
+  · exact (ne (vb.trans wb.symm)).elim
+ apply m0 (h6 d a b c) _ _ pal
+ · intro i hi
+   by_cases inside:i=a\/i=b
+   · simp [h6,inside,q3]
+   · have ti:i∈tail:=by
+      rcases k8.mp hi with ti | ⟨_,eb⟩ | ⟨_,ea⟩
+      · exact ti
+      · exact (inside (Or.inr eb)).elim
+      · exact (inside (Or.inl ea)).elim
+     exact h7.mpr (by simp [h6,inside,ti])
+ · intro i hi j hj edge
+   apply r4 (K:=K) (h6 d a b c) _ _ _ hi hj edge
+   · intro v hv w hw oldEdge
+     by_cases vi:v=a\/v=b <;> by_cases wi:w=a\/w=b
+     · obtain ⟨ne,p,q,vp,wp,vq,wq,contr⟩:=oldEdge
+       have sv:=(other w v hw ne.symm wi vi wp).trans (other w v hw ne.symm wi vi wq).symm;have sw:=(other v w hv ne vi wi vp).trans (other v w hv ne vi wi vq).symm
+       exact (contr.elim (fun h=>h sv) (fun h=>h sw)).elim
+     · simp [h6,vi,wi]
+       exact fun eq=>fresh (eq▸before w hw)
+     · simp [h6,vi,wi]
+       exact fun eq=>fresh (eq.symm▸before v hv)
+     · simpa [h6,vi,wi] using oldEdge.1
+   · intro v hv p sp
+     exact (f9 ab an bn (dropA v hv) (dropB v hv) c9 sp).1
+   · intro v hv p q sp sq neq
+     have ep:=(f9 ab an bn (dropA v hv) (dropB v hv) c9 sp).2.1;have eq:=(f9 ab an bn (dropA v hv) (dropB v hv) c9 sq).2.1;simpa [ep,eq] using neq
+inductive l3 (d out:Nat):Nat->Finset Nat->Prop
+ | done:l3 d out 0 {out}
+ | unary {b tail} (a:Nat) (keep:Bool) (an:a∉tail)
+  (fresh:b6 d a∉insert a tail) (useful:c6 d (b6 d a))
+  (c9:l3 d out b (insert (b6 d a) (b3 tail keep a))) :
+  l3 d out b (insert a tail)
+ | binary {n tail} (a b:Nat) (c ka kb:Bool) (ab:a≠b) (an:a∉tail) (bn:b∉tail)
+  (fresh:b5 d c a b∉insert a (insert b tail)) (useful:c6 d (b5 d c a b))
+  (c9:l3 d out n (insert (b5 d c a b) (b3 (b3 tail kb b) ka a))) :
+  l3 d out (n+1) (insert a (insert b tail))
+theorem l3.oldRun {d out n S} (h:l3 d out n S):∃ s,Run d out s S:=by
+ induction h with
+ | done=>exact ⟨0,.done⟩
+ | unary a keep an fresh u _ ih =>
+  obtain ⟨s,run⟩:=ih;exact ⟨s+1,.unary a keep an fresh u run⟩
+ | binary a b c ka kb ab an bn fresh u _ ih =>
+  obtain ⟨s,run⟩:=ih;exact ⟨s+1,.binary a b c ka kb ab an bn fresh u run⟩
+theorem n4 (d out:Nat) (S:Finset Nat):∀ i,¬j5 d out S i i :=
+ fun _ h=>h.1 rfl
+theorem l3.color {d out b S} (h:l3 d out b S):∃ k,l9 (j5 d out S) S k/\k+S.card<=b+2:=by
+ induction h with
+ | done =>
+  refine ⟨1,⟨fun _=>0,by simp,?_⟩,by simp⟩
+  intro i hi j hj e;have eq:=(Finset.mem_singleton.mp hi).trans (Finset.mem_singleton.mp hj).symm;exact (e.1 eq).elim
+ | @unary b tail a keep an fresh _ _ ih =>
+  obtain ⟨k,pal,lb⟩:=ih;have hcore:=x5 (d:=d) (a:=a) (keep:=keep) an fresh pal
+  have nt:b6 d a∉tail:=fun hi=>fresh (Finset.mem_insert_of_mem hi)
+  have na:b6 d a≠a:=fun e=>fresh (by rw [e]; exact Finset.mem_insert_self _ _)
+  cases keep
+  · refine ⟨k,?_,?_⟩
+    · simpa [t4,b0.b3] using hcore
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,nt] at lb ⊢
+      omega
+  · refine ⟨k+1,?_,?_⟩
+    · have ext:=h8 (n4 _ _ _) hcore a
+      simpa [t4,b0.b3] using ext
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,nt,na] at lb ⊢
+      omega
+ | @binary n tail a b c ka kb ab an bn fresh _ c9 ih =>
+  obtain ⟨k,pal,lb⟩:=ih;obtain ⟨s,run⟩:=c9.oldRun;have hcore:=v8 (d:=d) (a:=a) (b:=b) (ka:=ka) (kb:=kb) ab an bn fresh run pal
+  have nt:b5 d c a b∉tail:=fun h=>fresh (Finset.mem_insert_of_mem (Finset.mem_insert_of_mem h))
+  have ha:b5 d c a b≠a:=fun e=>fresh (by rw [e]; exact Finset.mem_insert_self _ _)
+  have hb:b5 d c a b≠b:=fun e=>fresh (by rw [e]; simp)
+  cases ka <;> cases kb
+  · refine ⟨k,?_,?_⟩
+    · simpa [g9,r7,b0.b3] using hcore
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,bn,ab,nt] at lb ⊢
+      omega
+  · refine ⟨k+1,?_,?_⟩
+    · have ext:=h8 (n4 _ _ _) hcore b
+      simpa [g9,r7,b0.b3,Finset.insert_comm] using ext
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,bn,ab,nt,hb] at lb ⊢
+      omega
+  · refine ⟨k+1,?_,?_⟩
+    · have ext:=h8 (n4 _ _ _) hcore a
+      simpa [g9,r7,b0.b3] using ext
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,bn,ab,nt,ha] at lb ⊢
+      omega
+  · refine ⟨k+2,?_,?_⟩
+    · have ext:=h8 (n4 _ _ _) (h8 (n4 _ _ _) hcore b) a
+      simpa [g9,r7,b0.b3] using ext
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,bn,ab,nt,ha,hb] at lb ⊢
+      omega
+end g6.f3
+namespace c3
+open b0
+open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
+open g6.f3
+inductive j0 (d out:Nat):Nat->Nat->Finset Nat->Prop
+ | done:j0 d out 0 0 {out}
+ | unary {s u:Nat} {tail:Finset Nat} (a:Nat) (keep:Bool)
+  (notTail:a∉tail) (fresh:b6 d a∉insert a tail)
+  (useful:c6 d (b6 d a))
+  (c9:j0 d out s u (insert (b6 d a) (b3 tail keep a))) :
+  j0 d out s (u+1) (insert a tail)
+ | binary {s u:Nat} {tail:Finset Nat} (a b:Nat) (conj ka kb:Bool)
+  (distinct:a≠b) (aNew:a∉tail) (bNew:b∉tail)
+  (fresh:b5 d conj a b∉insert a (insert b tail))
+  (useful:c6 d (b5 d conj a b))
+  (c9:j0 d out s u (insert (b5 d conj a b) (b3 (b3 tail kb b) ka a))) :
+  j0 d out (s+1) u (insert a (insert b tail))
+theorem j0.binRun {d out b u:Nat} {S:Finset Nat} (r:j0 d out b u S):l3 d out b S:=by
+ induction r with
+ | done=>exact .done
+ | unary a k na fresh useful _ ih=>exact .unary a k na fresh useful ih
+ | binary a b op ka kb ne na nb fresh useful _ ih =>
+  exact .binary a b op ka kb ne na nb fresh useful ih
+theorem jk {d out s:Nat} {S:Finset Nat} (r:Run d out s S):∃ b u,b+u=s/\j0 d out b u S:=by
+ induction r with
+ | done=>exact ⟨0,0,rfl,.done⟩
+ | unary a k na fresh useful _ ih =>
+  obtain ⟨b,u,n8,run⟩:=ih
+  exact ⟨b,u+1,by omega,.unary a k na fresh useful run⟩
+ | binary a b op ka kb ne na nb fresh useful _ ih =>
+  obtain ⟨bb,u,n8,run⟩:=ih
+  exact ⟨bb+1,u,by omega,.binary a b op ka kb ne na nb fresh useful run⟩
+theorem gp {d out s:Nat} {raw:List Nat} {S:Finset Nat} (r:Run d out s S) (sub:∀ w∈S,w∈raw) (essential:∀ x∈raw,∃ i j,d.testBit i=d.testBit j/\out.testBit i≠out.testBit j/\∀ w∈raw,w≠x->w.testBit i=w.testBit j):S=raw.toFinset:=by
+ ext x;simp only [List.mem_toFinset]
+ refine ⟨sub x,fun xraw => ?_⟩
+ by_contra missing
+ obtain ⟨i,j,dom,diff,other⟩:=essential x xraw
+ exact diff (r.agree i j dom (fun w hw=>other w (sub w hw) (fun eq=>missing (eq▸hw))))
+def b2:List Nat->Bool
+ | []=>true
+ | [_]=>true
+ | a :: b :: rest=>Nat.blt a b&&b2 (b :: rest)
+theorem y3 {a b:Nat} (h:Nat.blt a b=true):a < b:=Nat.le_of_ble_eq_true h
+theorem kg {a b:Nat} (h:Nat.ble a b=true):a<=b:=Nat.le_of_ble_eq_true h
+theorem v1 {l:List Nat} (h:(!l.isEmpty)=true):l≠[]:=by
+ cases l <;> simp at h ⊢
+theorem d4 {a:Nat} {l:List Nat} (h:b2 (a :: l)=true):∀ x∈l,a < x:=by
+ induction l generalizing a with
+ | nil=>intro x hx; cases hx
+ | cons b rest ih =>
+  simp only [b2,Bool.and_eq_true] at h;have hab:a < b:=y3 h.1;intro x hx
+  cases List.mem_cons.mp hx with
+  | inl eq=>subst eq; exact hab
+  | inr mem=>exact Nat.lt_trans hab (ih h.2 x mem)
+theorem d0 {l:List Nat} (h:b2 l=true):l.Nodup:=by
+ induction l with
+ | nil=>exact List.nodup_nil
+ | cons a rest ih =>
+  cases rest with
+  | nil=>exact List.nodup_cons.mpr ⟨by simp,List.nodup_nil⟩
+  | cons b tail =>
+   have hlt:=d4 h;simp only [b2,Bool.and_eq_true] at h
+   exact List.nodup_cons.mpr ⟨fun mem=>Nat.lt_irrefl a (hlt a mem),ih h.2⟩
+theorem f0 {a:Nat} {l:List Nat} (h:b2 (a :: l)=true):b2 l=true:=by
+ cases l with
+ | nil=>rfl
+ | cons b rest=>simp only [b2,Bool.and_eq_true] at h; exact h.2
+theorem d7 {a:Nat} {l:List Nat} (hlt:∀ x∈l,a < x) (hl:b2 l=true):b2 (a :: l)=true:=by
+ cases l with
+ | nil=>rfl
+ | cons b rest =>
+  have hab:a < b:=hlt b (List.mem_cons_self ..);have hblt:Nat.blt a b=true:=Nat.ble_eq_true_of_le hab;simp [b2,hblt,hl]
+def c8:List Nat->Nat->List Nat
+ | [],_=>[]
+ | w :: ws,m=>match Nat.beq m 0 with | true=>[] | false=>match Nat.beq (Nat.land m 1) 1 with | true=>w :: c8 ws (Nat.shiftRight m 1) | false=>c8 ws (Nat.shiftRight m 1)
+theorem g8 {ws:List Nat} {m:Nat}:∀ x∈c8 ws m,x∈ws:=by
+ induction ws generalizing m with
+ | nil=>intro x hx; cases hx
+ | cons w ws ih =>
+  intro x hx;simp only [c8] at hx
+  split at hx
+  · cases hx
+  · split at hx
+    · cases List.mem_cons.mp hx with
+      | inl h=>subst h; exact List.mem_cons_self ..
+      | inr h=>exact List.mem_cons_of_mem w (ih x h)
+    · exact List.mem_cons_of_mem w (ih x hx)
+theorem g2 {ws:List Nat} {m:Nat} (h:b2 ws=true):b2 (c8 ws m)=true:=by
+ induction ws generalizing m with
+ | nil=>rfl
+ | cons w ws ih =>
+  simp only [c8]
+  split
+  · rfl
+  · split
+    · apply d7
+      · intro x hx; exact d4 h x (g8 x hx)
+      · exact ih (f0 h)
+    · exact ih (f0 h)
+def full:Nat:=18446744073709551615
+def b4:Nat:=18085311443111553536
+def h4:List Nat:=[12297829382473034410,14757395258967641292,17361641481138401520,
+ 18374966859414961920,18446462603027742720,18446744069414584320]
+def q5 (r:Fin 64):List Bool:=List.ofFn (fun i:Fin 6=>r.val.testBit i.val)
+theorem dom:∀ i,full.testBit i=true↔i < 64:=by
+ intro i
+ have mask:full=2^64 - 1:=by decide
+ rw [mask,Nat.testBit_two_pow_sub_one];simp
 set_option maxRecDepth 10000 in
 set_option maxHeartbeats 3000000 in
-theorem initial {C : Circuit} (fan : FanInTwo C)
-    (rep : ∀ i : Fin 64, C.eval (sample i) = target.testBit i.val) :
-    ∃ b u, b+u ≤ C.size ∧ TwoRun full target b u roots.toFinset := by
-  have rawValid : ∀ x ∈ roots, Valid full x := by unfold Valid; decide
-  have rawBits : ∀ i : Fin 64, roots.map (·.testBit i.val) = sample i := by decide
-  obtain ⟨p,S,le,sub,run⟩ := circuit_run fan dom rawValid rawBits rep (by unfold Valid; decide) (by unfold Nonconstant; decide)
-  have ess : ∀ x ∈ roots, ∃ i j : Fin 64, target.testBit i.val ≠ target.testBit j.val ∧
-      ∀ w ∈ roots, w ≠ x → w.testBit i.val = w.testBit j.val := by decide
-  have equal : S = roots.toFinset := root_live run sub (fun x hx => by
-    obtain ⟨i,j,ne,other⟩ := ess x hx
-    exact ⟨i.val,j.val,((dom i.val).2 i.isLt).trans ((dom j.val).2 j.isLt).symm,ne,other⟩)
-  obtain ⟨b,u,c,r⟩ := countRun run
-  exact ⟨b,u,by omega,equal ▸ r⟩
-end SixInputPrefix
-namespace SixInputPrefix
-open CircuitNormalization
-def insertWord (w : Nat) : List Nat → List Nat
-  | [] => [w]
-  | h :: t => if w ≤ h then w :: h :: t else h :: insertWord w t
-private theorem memInsertWord {w x : Nat} (l : List Nat) :
-    x ∈ insertWord w l ↔ x = w ∨ x ∈ l := by
-  induction l with
-  | nil => simp [insertWord]
-  | cons h t ih =>
-    by_cases le : w ≤ h
-    · simp [insertWord, le]
-    · simp [insertWord, le, ih, or_comm, or_left_comm]
-def child (l : List Nat) (w a b : Nat) (ka kb : Bool) : List Nat :=
-  insertWord w (l.filter (fun v => ((v != a) || ka) && ((v != b) || kb)))
-theorem memChild {l w a b ka kb x} :
-    x ∈ child l w a b ka kb ↔
-      x = w ∨ (x ∈ l ∧ (x ≠ a ∨ ka = true) ∧ (x ≠ b ∨ kb = true)) := by
-  simp [child,memInsertWord,Bool.and_eq_true, Bool.or_eq_true,and_assoc]
-private theorem unarySet {S : Finset Nat} {l : List Nat} {a w : Nat} {keep : Bool}
-    (eq : l.toFinset = insert a S) (missing : a ∉ S) :
-    (child l w a a keep keep).toFinset = insert w (CircuitNormalization.optional S keep a) := by
-  ext x
-  rw [List.mem_toFinset, memChild, ← List.mem_toFinset, eq]
-  cases keep <;> by_cases same : x=a <;> simp_all [CircuitNormalization.optional]
-private theorem binarySet {S : Finset Nat} {l : List Nat} {a b w : Nat} {ka kb : Bool}
-    (eq : l.toFinset = insert a (insert b S)) (ne : a ≠ b) (na : a ∉ S) (nb : b ∉ S) :
-    (child l w a b ka kb).toFinset =
-      insert w (CircuitNormalization.optional
-        (CircuitNormalization.optional S kb b) ka a) := by
-  ext x
-  rw [List.mem_toFinset, memChild, ← List.mem_toFinset, eq]
-  cases ka <;> cases kb <;> by_cases sa : x=a <;> by_cases sb : x=b <;>
-    simp_all [CircuitNormalization.optional,or_comm,or_left_comm]
-private theorem childSwap (l : List Nat) (w a b : Nat) (ka kb : Bool) :
-    child l w b a kb ka = child l w a b ka kb := by
-  simp only [child,Bool.and_comm]
-private theorem gateSwap (d a b : Nat) (op : Bool) : gateOut d op b a = gateOut d op a b := by
-  cases op <;> simp [gateOut, Nat.and_comm, Nat.or_comm]
-def allowed (d : Nat) (l : List Nat) (z : Nat) := z != 0 && z != d && !l.contains z
-private theorem accepted {d z} {l : List Nat} (nc : Nonconstant d z) (new : z ∉ l.toFinset) :
-    allowed d l z = true := by
-  have h : z ∉ l := by simpa using new
-  simp [allowed,h,nc.1,nc.2]
-def keepFlags := [false,true]
-private theorem keepMem (b : Bool) : b ∈ keepFlags := by cases b <;> decide
-def unaryChildren (d : Nat) (l : List Nat) : List (List Nat) :=
-  l.flatMap fun a =>
-    let z := inverter d a
-    if allowed d l z then keepFlags.map (fun k => child l z a a k k) else []
-def binaryChildren (d : Nat) (l : List Nat) : List (List Nat) :=
-  l.flatMap fun a => l.flatMap fun b =>
-    if b < a then keepFlags.flatMap (fun op =>
-      let z := gateOut d op a b
-      if allowed d l z then keepFlags.flatMap (fun ka => keepFlags.map (fun kb => child l z a b ka kb))
-      else []) else []
-private theorem uChild {d l a} (ha : a ∈ l) (k : Bool) (pass : allowed d l (inverter d a) = true) :
-    child l (inverter d a) a a k k ∈ unaryChildren d l := by
-  apply List.mem_flatMap.mpr
-  refine ⟨a,ha,?_⟩
-  simp only [pass,if_true]
-  exact List.mem_map.mpr ⟨k,keepMem k,rfl⟩
-private theorem bChildLt {d l a b} (ha : a ∈ l) (hb : b ∈ l) (lt : b<a) (op ka kb : Bool)
-    (pass : allowed d l (gateOut d op a b) = true) :
-    child l (gateOut d op a b) a b ka kb ∈ binaryChildren d l := by
-  apply List.mem_flatMap.mpr
-  refine ⟨a,ha,List.mem_flatMap.mpr ⟨b,hb,?_⟩⟩
-  simp only [lt,if_true]
-  apply List.mem_flatMap.mpr
-  refine ⟨op,keepMem op,?_⟩
-  simp only [pass,if_true]
-  exact List.mem_flatMap.mpr ⟨ka,keepMem ka,List.mem_map.mpr ⟨kb,keepMem kb,rfl⟩⟩
-private theorem bChild {d l a b} (ha : a ∈ l) (hb : b ∈ l) (ne : a ≠ b) (op ka kb : Bool)
-    (pass : allowed d l (gateOut d op a b) = true) :
-    child l (gateOut d op a b) a b ka kb ∈ binaryChildren d l := by
-  rcases Nat.lt_or_gt_of_ne ne with lt|lt
-  · have h := bChildLt (d := d) hb ha lt op kb ka (by simpa only [gateSwap d a b] using pass)
-    rwa [gateSwap d a b, childSwap] at h
-  · exact bChildLt ha hb lt op ka kb pass
-theorem nextCase {d out b u : Nat} {S : Finset Nat} {l : List Nat}
-    (r : TwoRun d out b u S) (repr : l.toFinset = S) :
-    (b=0 ∧ u=0 ∧ l.toFinset={out}) ∨
-    (∃ u', u=u'+1 ∧ ∃ t ∈ unaryChildren d l, TwoRun d out b u' t.toFinset) ∨
-    (∃ b', b=b'+1 ∧ ∃ t ∈ binaryChildren d l, TwoRun d out b' u t.toFinset) := by
-  cases r with
-  | done => exact Or.inl ⟨rfl,rfl,repr⟩
-  | unary a k na fresh nc run =>
-    have ha : a ∈ l := by rw [←List.mem_toFinset,repr]; simp
-    have pass := accepted nc (repr ▸ fresh)
-    exact Or.inr (Or.inl ⟨_,rfl,_,uChild ha k pass,(unarySet repr na).symm ▸ run⟩)
-  | binary a b op ka kb ne na nb fresh nc run =>
-    have ha : a ∈ l := by rw [←List.mem_toFinset,repr]; simp
-    have hb : b ∈ l := by rw [←List.mem_toFinset,repr]; simp
-    have pass := accepted nc (repr ▸ fresh)
-    exact Or.inr (Or.inr ⟨_,rfl,_,bChild ha hb ne op ka kb pass,(binarySet repr ne na nb).symm ▸ run⟩)
-end SixInputPrefix
-namespace SixInputPrefix
-structure State where
-  words : List Nat
-  bin : Nat
-  inv : Nat
-deriving BEq, DecidableEq
-def Possible (d out : Nat) (s : State) : Prop :=
-  ∃ b u, b ≤ s.bin ∧ u ≤ s.inv ∧ TwoRun d out b u s.words.toFinset
-def doneAt (out : Nat) (s : State) : Bool :=
-  s.words.contains out && s.words.all (· == out)
-def children (d : Nat) (s : State) : List State :=
-  (if s.inv = 0 then [] else (unaryChildren d s.words).map fun t => ⟨t,s.bin,s.inv-1⟩) ++
-  (if s.bin = 0 then [] else (binaryChildren d s.words).map fun t => ⟨t,s.bin-1,s.inv⟩)
-theorem completeStep {d out : Nat} {s : State} (fits : Possible d out s) :
-    doneAt out s = true ∨ ∃ t ∈ children d s, Possible d out t := by
-  obtain ⟨b,u,bfit,ufit,run⟩ := fits
-  rcases nextCase run rfl with term|⟨u',eq,t,mem,kid⟩|⟨b',eq,t,mem,kid⟩
-  · left
-    have has : out ∈ s.words := by rw [← List.mem_toFinset,term.2.2]; simp
-    have all (x : Nat) (hx : x ∈ s.words) : (x == out) = true := by
-      rw [← List.mem_toFinset,term.2.2] at hx
-      exact beq_iff_eq.mpr (Finset.mem_singleton.mp hx)
-    exact Bool.and_eq_true_iff.mpr ⟨List.contains_iff_mem.mpr has,List.all_eq_true.mpr all⟩
-  · right
-    have nz : s.inv ≠ 0 := by omega
-    let z : State := ⟨t,s.bin,s.inv-1⟩
-    refine ⟨z,List.mem_append_left _ ?_,b,u',bfit,?_,kid⟩
-    · simp only [nz,ite_false]
-      exact List.mem_map.mpr ⟨t,mem,rfl⟩
-    · change u' ≤ s.inv-1
-      omega
-  · right
-    have nz : s.bin ≠ 0 := by omega
-    let z : State := ⟨t,s.bin-1,s.inv⟩
-    refine ⟨z,List.mem_append_right _ ?_,b',u,?_,ufit,kid⟩
-    · simp only [nz,ite_false]
-      exact List.mem_map.mpr ⟨t,mem,rfl⟩
-    · change b' ≤ s.bin-1
-      omega
-end SixInputPrefix
-namespace MorningSuffix
-open CircuitNormalization
-def RowLe (s : Finset Nat) (r q : Nat) : Prop :=
-  ∀ w ∈ s, w.testBit r = true → w.testBit q = true
-def Ranked (d out : Nat) (s : Finset Nat) (nots : Nat) : Prop :=
-  ∃ h : Nat → Nat, (∀ r, h r < 2 ^ nots) ∧
-    ∀ r q, d.testBit r = true → d.testBit q = true → RowLe s r q →
-      h r ≤ h q ∧ (h r = h q → out.testBit r = true → out.testBit q = true)
-theorem rank_done (d out : Nat) : Ranked d out {out} 0 := by
-  refine ⟨fun _ => 0, by simp, ?_⟩
-  intro r q dr dq sub
-  exact ⟨le_rfl,fun _ => sub out (Finset.mem_singleton_self _)⟩
-private theorem memOpt {s : Finset Nat} {b : Bool} {a w : Nat} :
-    w ∈ optional s b a ↔ w ∈ s ∨ (b = true ∧ w = a) := by
-  cases b <;> simp [CircuitNormalization.optional,or_comm]
-theorem rank_binary {d out a b k : Nat} {ss : Finset Nat} {op ka kb : Bool}
-    (prev : Ranked d out (insert (gateOut d op a b) (optional (optional ss kb b) ka a)) k) :
-    Ranked d out (insert a (insert b ss)) k := by
-  obtain ⟨h,rng,prior⟩ := prev
-  refine ⟨h,rng,?_⟩
-  intro r q dr dq sub
-  apply prior r q dr dq
-  intro w hw
-  rcases Finset.mem_insert.mp hw with rfl | mem
-  · have A := sub a (Finset.mem_insert_self _ _)
-    have B := sub b (Finset.mem_insert_of_mem (Finset.mem_insert_self _ _))
-    cases op <;> simp [gateOut,Nat.testBit_and,Nat.testBit_or,dr,dq] <;> tauto
-  · rcases memOpt.mp mem with mem | ⟨_,rfl⟩
-    · rcases memOpt.mp mem with base | ⟨_,rfl⟩
-      · exact sub w (by simp [base])
-      · exact sub _ (by simp)
-    · exact sub _ (by simp)
-theorem rank_unary {d out a k : Nat} {ss : Finset Nat} {keep : Bool}
-    (prev : Ranked d out (insert (inverter d a) (optional ss keep a)) k) :
-    Ranked d out (insert a ss) (k+1) := by
-  obtain ⟨h,rng,prior⟩ := prev
-  let f (r : Nat) := (if a.testBit r then 2^k else 0) + h r
-  refine ⟨f,?_,?_⟩
-  · intro r
-    have hr := rng r
-    simp only [f,pow_succ]; split <;> omega
-  · intro r q dr dq sub
-    have mono := sub a (Finset.mem_insert_self _ _)
-    by_cases same : a.testBit r = a.testBit q
-    · have child : RowLe (insert (inverter d a) (optional ss keep a)) r q := by
-        intro w hw
-        rcases Finset.mem_insert.mp hw with rfl | mem
-        · simp [inverter,Nat.testBit_xor,Nat.testBit_and,dr,dq,same]
-        · rcases memOpt.mp mem with h | ⟨_,rfl⟩
-          · exact sub w (by simp [h])
-          · exact mono
-      obtain ⟨le,stable⟩ := prior r q dr dq child
-      simp only [f,same]
-      exact ⟨by omega,fun eq => stable (by omega)⟩
-    · have ar : a.testBit r = false := by cases e : a.testBit r <;> simp_all
-      have aq : a.testBit q = true := by cases e : a.testBit q <;> simp_all
-      have hr := rng r
-      simp only [f,ar,aq,Bool.false_eq_true,if_false,if_true,zero_add]
-      exact ⟨by omega,fun eq => False.elim (by omega)⟩
-def successiveDrops (out r : Nat) : List Nat → Nat
-  | [] => 0
-  | q :: rest => (if out.testBit r && !out.testBit q then 1 else 0) + successiveDrops out q rest
-def orderedChain (d : Nat) (s : Finset Nat) (r : Nat) : List Nat → Prop
-  | [] => d.testBit r = true
-  | q :: rest => d.testBit r = true ∧ RowLe s r q ∧ orderedChain d s q rest
-theorem orderedChain_head {d r : Nat} {s : Finset Nat} {xs : List Nat} (hc : orderedChain d s r xs) :
-    d.testBit r = true := by cases xs <;> simp_all [orderedChain]
-theorem inversion_bound {d out k r : Nat} {s : Finset Nat} {xs : List Nat} (rank : Ranked d out s k)
-    (chain : orderedChain d s r xs) : successiveDrops out r xs < 2^k := by
-  obtain ⟨h,rng,stable⟩ := rank
-  suffices h r + successiveDrops out r xs < 2^k by omega
-  induction xs generalizing r with
-  | nil => simpa [successiveDrops] using rng r
-  | cons q rest ih =>
-    obtain ⟨dr,sub,tail⟩ := chain
-    have sum := ih tail
-    obtain ⟨le,eq⟩ := stable r q dr (orderedChain_head tail) sub
-    by_cases drop : out.testBit r = true ∧ out.testBit q = false
-    · have ne : h r ≠ h q := by intro e; have := eq e drop.1; simp_all
-      simp only [successiveDrops,drop.1,drop.2,Bool.not_false,Bool.and_self,if_true]
-      omega
-    · have zero : (out.testBit r && !out.testBit q) = false := by cases a : out.testBit r <;> cases b : out.testBit q <;> simp_all
-      simp only [successiveDrops,zero,Bool.false_eq_true,if_false,zero_add]
-      omega
-end MorningSuffix
-namespace MorningSuffix
-def rowLeB : List Nat → Nat → Nat → Bool
-  | [], _, _ => true
-  | w :: ws, r, q => (!w.testBit r || w.testBit q) && rowLeB ws r q
-private theorem rowLeB_mem {ws : List Nat} {r q : Nat} (ok : rowLeB ws r q = true) :
-    ∀ w ∈ ws, w.testBit r = true → w.testBit q = true := by
-  induction ws with
-  | nil => intro w hw; cases hw
-  | cons u us ih =>
-    simp only [rowLeB, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at ok
-    intro w hw hr
-    cases List.mem_cons.mp hw with
-    | inl eq =>
-      subst eq
-      cases ok.1 with
-      | inl h => rw [h] at hr; cases hr
-      | inr h => exact h
-    | inr mem => exact ih ok.2 w mem hr
-def chainB (d : Nat) (ws : List Nat) (r : Nat) : List Nat → Bool
-  | [] => d.testBit r
-  | q :: xs => d.testBit r && rowLeB ws r q && chainB d ws q xs
-theorem rowLeB_sound {ws : List Nat} {r q : Nat} (ok : rowLeB ws r q = true) :
-    RowLe ws.toFinset r q := by
-  intro w hw hr
-  exact rowLeB_mem ok w (List.mem_toFinset.mp hw) hr
-theorem chainB_sound {d : Nat} {ws : List Nat} {r : Nat} {xs : List Nat} (ok : chainB d ws r xs = true) :
-    orderedChain d ws.toFinset r xs := by
-  induction xs generalizing r with
-  | nil => exact ok
-  | cons q xs ih =>
-    simp only [chainB,Bool.and_eq_true_iff] at ok
-    exact ⟨ok.1.1,rowLeB_sound ok.1.2,ih ok.2⟩
-end MorningSuffix
-namespace MorningSuffix
-open SixInputPrefix
-theorem ranked_of_run {d out b u : Nat} {s : Finset Nat} (run : TwoRun d out b u s) :
-    Ranked d out s u := by
-  induction run with
-  | done => exact rank_done _ _
-  | unary _ _ _ _ _ _ ih => exact rank_unary ih
-  | binary _ _ _ _ _ _ _ _ _ _ _ ih => exact rank_binary ih
-theorem checked_chain_bound {d out b u r : Nat} {ws xs : List Nat}
-    (run : TwoRun d out b u ws.toFinset) (h : chainB d ws r xs = true) :
-    successiveDrops out r xs < 2^u :=
-  inversion_bound (ranked_of_run run) (chainB_sound h)
-end MorningSuffix
-namespace MorningSuffix
-def varies (scope w : Nat) : Bool :=
-  let yes := scope &&& w
-  yes != 0 && yes != scope
-private theorem bit_if_ne_zero {w : Nat} (nz : w ≠ 0) : ∃ r, w.testBit r = true := by
-  by_contra! no
-  apply nz
-  exact Nat.eq_of_testBit_eq (fun i => by simpa using no i)
-theorem varies_pair {scope w : Nat} (ok : varies scope w = true) :
-    ∃ r q, scope.testBit r = true ∧ scope.testBit q = true ∧ w.testBit r ≠ w.testBit q := by
-  obtain ⟨yes,ne⟩ := Bool.and_eq_true_iff.mp ok
-  obtain ⟨r,hr⟩ := bit_if_ne_zero (bne_iff_ne.mp yes)
-  rw [Nat.testBit_and,Bool.and_eq_true_iff] at hr
-  have neg : ∃ q, scope.testBit q = true ∧ w.testBit q = false := by
-    by_contra! no
-    apply (bne_iff_ne.mp ne)
-    apply Nat.eq_of_testBit_eq
-    intro i
-    cases e : scope.testBit i <;> simp_all [Nat.testBit_and]
-  obtain ⟨q,hq,hv⟩ := neg
-  exact ⟨r,q,hr.1,hq,by simp [hr.2,hv]⟩
-def sensorEdge (a b : Nat × Nat) : Bool :=
-  let shared := a.2 &&& b.2
-  varies shared a.1 || varies shared b.1
-end MorningSuffix
-namespace MorningSuffix
-def failureMask (mono : Bool) (pos neg : Nat) := if mono then pos ^^^ (pos &&& neg) else pos ^^^ neg
-end MorningSuffix
-namespace MorningSuffix.Matrix
-open SixInputPrefix
-def tile (s : Nat) (f : Nat→Nat) : Nat→Nat
-  | 0 => 0
-  | n+1 => 2^s * tile s (fun x => f (x+1)) n + f 0
-theorem tileBit (s : Nat) (f : Nat→Nat) (bounded : ∀ k, f k < 2^s) (n a p : Nat) (hp : p<s) :
-    (tile s f n).testBit (s*a+p) = (decide (a<n) && (f a).testBit p) := by
-  induction n generalizing f a with
-  | zero => simp [tile]
-  | succ n ih =>
-    rw [tile,Nat.testBit_two_pow_mul_add _ (bounded 0)]
-    cases a with
-    | zero => simp [hp]
-    | succ a =>
-      have eq : s*(a+1)+p = s+(s*a+p) := by simp [Nat.mul_add,Nat.add_comm,Nat.add_left_comm]
-      have ge : ¬ s+(s*a+p)<s := by omega
-      simp only [eq,ge,ite_false,Nat.add_sub_cancel_left]
-      simpa using ih (fun x=>f (x+1)) (fun k=>bounded _) a
-theorem tileMul (s : Nat) (f : Nat→Nat) (n w : Nat) :
-    tile s f n * w = tile s (fun x => f x * w) n := by
-  induction n generalizing f with
-  | zero => simp [tile]
-  | succ n ih =>
-    simp only [tile,Nat.add_mul,Nat.mul_assoc]
-    rw [ih]
-def grid (s : Nat) := tile s (fun _ => 1) 64
-def clip (w : Nat) := w &&& full
-def rowGrid : Nat :=
-  let a := 1 ||| (1 <<< 66)
-  let b := a ||| (a <<< 132)
-  let c := b ||| (b <<< 264)
-  let d := c ||| (c <<< 528)
-  let e := d ||| (d <<< 1056)
-  e ||| (e <<< 2112)
-def diagonalGrid : Nat :=
-  let a := 1 ||| (1 <<< 65)
-  let b := a ||| (a <<< 130)
-  let c := b ||| (b <<< 260)
-  let d := c ||| (c <<< 520)
-  let e := d ||| (d <<< 1040)
-  e ||| (e <<< 2080)
-theorem rowGrid_eq : rowGrid = grid 66 := by decide +kernel
-theorem diagonalGrid_eq : diagonalGrid = grid 65 := by decide +kernel
-def rows (w : Nat) := rowGrid * clip w
-def diagonal (w : Nat) := (diagonalGrid * clip w) &&& rowGrid
-def cols (w : Nat) := diagonal w * full
-private theorem clipBound (w : Nat) : clip w < 2^64 := Nat.and_lt_two_pow w (by decide)
-private theorem clipBit (w r : Nat) (hr : r<64) : (clip w).testBit r = w.testBit r := by
-  have f : full.testBit r = true := by rw [show full=2^64-1 by decide,Nat.testBit_two_pow_sub_one];simp [hr]
-  simp [clip,Nat.testBit_and,f]
-theorem diagonal_eq (w : Nat) : diagonal w = tile 66 (fun q=> if (clip w).testBit q then 1 else 0) 64 := by
-  apply Nat.eq_of_testBit_eq
-  intro j
-  let q:=j/66
-  let p:=j % 66
-  have hp : p<66 := Nat.mod_lt _ (by decide)
-  have pos : 66*q+p=j := by dsimp [q,p];omega
-  simp only [diagonal,diagonalGrid_eq,rowGrid_eq,grid,tileMul,Nat.one_mul,Nat.testBit_and]
-  rw [←pos,tileBit 66 (fun _=>1) (by intro; decide) 64 q p hp,
-    tileBit 66 (fun t => if (clip w).testBit t then 1 else 0) (by intro t;split <;> decide) 64 q p hp]
-  by_cases hq : q<64
-  · by_cases z : p=0
-    · rw [z]
-      have align : 66*q+0 = 65*q+q := by omega
-      rw [align,tileBit 65 (fun _=>clip w) (by intro; exact lt_trans (clipBound w) (by decide)) 64 q q (by omega)]
-      cases h : (clip w).testBit q <;> simp [hq,h]
-    · have one : (1 : Nat).testBit p = false := Nat.testBit_lt_two_pow (Nat.one_lt_two_pow (by omega))
-      cases h : (clip w).testBit q <;> simp [hq,h,one]
-  · simp [hq]
-theorem rows_eq (w : Nat) : rows w = tile 66 (fun _=>clip w) 64 := by simp [rows,rowGrid_eq,grid,tileMul]
-theorem cols_eq (w : Nat) : cols w = tile 66 (fun q=> if (clip w).testBit q then full else 0) 64 := by
-  rw [cols,diagonal_eq,tileMul]
-  congr 1
-  funext q
-  split <;> simp
-end MorningSuffix.Matrix
-namespace MorningSuffix.Matrix
-open SixInputPrefix
-def sparseTarget : Nat := rows target &&& cols (full ^^^ target)
-theorem sparseTarget_eq : sparseTarget = (rows target &&& cols (full ^^^ target)) := rfl
-def bad (mono : Bool) : List Nat → Nat
-  | [] => 0
-  | w::ws => failureMask mono (rows w) (cols w) ||| bad mono ws
-def cuts (mono : Bool) (ws : List Nat) : Bool := (sparseTarget &&& bad mono ws) != sparseTarget
-private theorem rbit (w q p : Nat) (hq : q<64) (hp : p<66) :
-    (rows w).testBit (66*q+p) = (clip w).testBit p := by
-  rw [rows_eq,tileBit 66 (fun _=>clip w) (by intro;exact lt_trans (clipBound _) (by decide)) 64 q p hp]
-  simp [hq]
-private theorem cbit (w q p : Nat) (hq : q<64) (hp : p<64) :
-    (cols w).testBit (66*q+p) = w.testBit q := by
-  rw [cols_eq,tileBit 66 (fun t=>if (clip w).testBit t then full else 0) (by intro;split <;> decide) 64 q p (by omega),clipBit _ _ hq]
-  have f : full.testBit p = true := by rw [show full=2^64-1 by decide,Nat.testBit_two_pow_sub_one];simp [hp]
-  cases h : w.testBit q <;> simp [hq,h,f]
-theorem witness {mono : Bool} {ws : List Nat} (ok : cuts mono ws = true) :
-    ∃ p q, full.testBit p = true ∧ full.testBit q = true ∧ target.testBit p = true ∧ target.testBit q = false ∧
-      ∀ w∈ws, (if mono then w.testBit p && !(w.testBit q) else xor (w.testBit p) (w.testBit q)) = false := by
-  have ne := bne_iff_ne.mp ok
-  obtain ⟨j,hj⟩ : ∃ j, (sparseTarget &&& bad mono ws).testBit j ≠ sparseTarget.testBit j := by
-    by_contra! no
-    exact ne (Nat.eq_of_testBit_eq no)
-  rw [Nat.testBit_and] at hj
-  have h : sparseTarget.testBit j=true ∧ (bad mono ws).testBit j=false := by
-    cases h1 : sparseTarget.testBit j <;> cases h2 : (bad mono ws).testBit j <;> simp_all
-  let q:=j/66
-  let p:=j % 66
-  have hp0 : p<66 := Nat.mod_lt _ (by decide)
-  have eq : 66*q+p=j := by dsimp [q,p];omega
-  have hit := h.1
-  rw [←eq,sparseTarget_eq,Nat.testBit_and,Bool.and_eq_true_iff] at hit
-  have raw := hit.1
-  rw [rows_eq,tileBit 66 _ (by intro; exact lt_trans (clipBound _) (by decide)) 64 q p hp0,Bool.and_eq_true_iff,decide_eq_true_eq] at raw
-  have hq := raw.1
-  have hp : p<64 := by
-    by_contra! ge
-    have no := Nat.testBit_lt_two_pow (x:=clip target) (i:=p) (lt_of_lt_of_le (clipBound target) (Nat.pow_le_pow_right (by decide) ge))
-    exact Bool.noConfusion (no.symm.trans raw.2)
-  have dom (r : Nat) (hr : r<64) : full.testBit r=true := by
-    rw [show full=2^64-1 by decide,Nat.testBit_two_pow_sub_one];simp [hr]
-  have neg := hit.2
-  rw [cbit _ _ _ hq hp,Nat.testBit_xor,dom _ hq] at neg
-  refine ⟨p,q,dom _ hp,dom _ hq,by simpa [clipBit _ _ hp] using raw.2,by simpa using neg,?_⟩
-  intro w hw
-  have clear {vs : List Nat} (h : (bad mono vs).testBit j=false) (inc : w∈vs) :
-      (failureMask mono (rows w) (cols w)).testBit j = false := by
-    induction vs with
-    | nil => simp at inc
-    | cons x xs ih =>
-      simp only [bad,Nat.testBit_or,Bool.or_eq_false_iff] at h
-      rcases List.mem_cons.mp inc with same|rest
-      · exact same ▸ h.1
-      · exact ih h.2 rest
-  have result := clear h.2 hw
-  rw [←eq] at result
-  cases mono <;> simp only [failureMask,Bool.false_eq_true,ite_false,ite_true,Nat.testBit_and,Nat.testBit_xor,rbit _ _ _ hq hp0,cbit _ _ _ hq hp,clipBit _ _ hp] at result ⊢ <;>
-    cases a : w.testBit p <;> cases b : w.testBit q <;> simp_all
-theorem cutsSound {s : State} (ok : cuts (s.inv==0) s.words = true) : ¬ Possible full target s := by
-  obtain ⟨p,q,dp,dq,op,oq,agree⟩ := witness ok
-  rintro ⟨b,u,_,fit,run⟩
-  by_cases h : s.inv=0
-  · have eu : u=0 := by omega
-    subst u
-    obtain ⟨rank,bound,stable⟩ := ranked_of_run run
-    have le : RowLe s.words.toFinset p q := by
-      intro w hw wp
-      have f := agree w (List.mem_toFinset.mp hw)
-      simpa [h,wp] using f
-    have eq : rank p = rank q := by have bp := bound p; have bq := bound q; simp at bp bq; omega
-    have cq := (stable p q dp dq le).2 eq op
-    simp_all
-  · obtain ⟨_,path⟩ := run.binRun.oldRun
-    have eo := path.agree p q (dp.trans dq.symm) (by
-      intro w hw
-      have f := agree w (List.mem_toFinset.mp hw)
-      cases a : w.testBit p <;> cases b : w.testBit q <;> simp_all)
-    simp_all
-end MorningSuffix.Matrix
-namespace MorningSuffix.Matrix
-open SixInputPrefix Petersen1887.LiveSensitivity
-def collapse (stride : Nat) : Nat → Nat → Nat
-  | 0, x => x
-  | n+1,x =>
-    let a := collapse stride n x
-    a ||| (a >>> (stride*2^n))
-theorem collapse_witness {stride n x j : Nat} (hit : (collapse stride n x).testBit j = true) :
-    ∃ q < 2^n, x.testBit (stride*q+j)=true := by
-  induction n generalizing j with
-  | zero => exact ⟨0,by decide,by simpa [collapse] using hit⟩
-  | succ n ih =>
-    simp only [collapse,Nat.testBit_or,Nat.testBit_shiftRight,Bool.or_eq_true] at hit
-    rcases hit with h|h
-    · obtain ⟨q,hq,yes⟩ := ih h
-      exact ⟨q,by rw [Nat.pow_succ];omega,yes⟩
-    · obtain ⟨q,hq,yes⟩ := ih h
-      refine ⟨q+2^n,by rw [Nat.pow_succ];omega,?_⟩
-      simpa [Nat.mul_add,Nat.add_comm,Nat.add_left_comm,Nat.add_assoc] using yes
-def pairTargets : Nat := rows full &&& (rows target ^^^ cols target)
-theorem pairTargets_eq : pairTargets = (rows full &&& (rows target ^^^ cols target)) := rfl
-def difTable : List Nat → List (Nat × Nat)
-  | [] => []
-  | w :: ws => (w, rows w ^^^ cols w) :: difTable ws
-theorem difTable_eq (ws : List Nat) : difTable ws = ws.map (fun w => (w, rows w ^^^ cols w)) := by
-  induction ws with
-  | nil => rfl
-  | cons w ws ih => simp [difTable, ih]
-def except (i : Nat) : List (Nat × Nat) → Nat
-  | [] => 0
-  | p :: ps => if p.1 == i then except i ps else p.2 ||| except i ps
-def sensitive (ds : List (Nat × Nat)) (i : Nat) :=
-  collapse 66 6 (pairTargets ^^^ (pairTargets &&& except i ds)) &&& full
-private theorem inExcept {w i p val : Nat} {ds : List (Nat × Nat)} (mem : (w,val) ∈ ds)
-    (ne : w ≠ i) (h : val.testBit p=true) : (except i ds).testBit p=true := by
-  induction ds with
-  | nil => cases mem
-  | cons cur tail ih =>
-    cases List.mem_cons.mp mem with
-    | inl eq =>
-      subst eq
-      have hne : (w == i) = false := beq_false_of_ne ne
-      simp [except, hne, Nat.testBit_or, h]
-    | inr later =>
-      simp only [except]
-      split
-      · exact ih later
-      · simp only [Nat.testBit_or, Bool.or_eq_true]; exact Or.inr (ih later)
-theorem sens_sound {w r : Nat} {ws : List Nat}
-    (hit : (sensitive (difTable ws) w).testBit r=true) : Sense full target ws.toFinset w r := by
-  simp only [sensitive,Nat.testBit_and,Bool.and_eq_true_iff] at hit
-  obtain ⟨q,hq,yes⟩ := collapse_witness hit.1
-  have dom (i : Nat) : full.testBit i = true ↔ i<64 := by
-    rw [show full=2^64-1 by decide,Nat.testBit_two_pow_sub_one]
-    simp
-  have hr := (dom r).mp hit.2
-  change q<64 at hq
-  have atBit (v : Nat) : (rows v).testBit (66*q+r)=v.testBit r ∧ (cols v).testBit (66*q+r)=v.testBit q := by
-    have bound (n : Nat) : clip n < 2^64 := Nat.and_lt_two_pow _ (by decide)
-    constructor
-    · rw [rows_eq,tileBit 66 _ (by intro;exact lt_trans (bound _) (by decide)) 64 q r (by omega)]
-      simp [hq,clip,Nat.testBit_and,hit.2]
-    · rw [cols_eq,tileBit 66 _ (by intro;split <;> decide) 64 q r (by omega)]
-      cases e : v.testBit q <;> simp [hq,clip,Nat.testBit_and,e,(dom q).mpr hq,hit.2]
-  have good : pairTargets.testBit (66*q+r) = true ∧ (except w (difTable ws)).testBit (66*q+r) = false := by
-    rw [Nat.testBit_xor,Nat.testBit_and] at yes
-    cases a : pairTargets.testBit (66*q+r) <;> cases b : (except w (difTable ws)).testBit (66*q+r) <;> simp_all
-  have yesPair := good.1
-  simp only [pairTargets_eq,Nat.testBit_and,Nat.testBit_xor,(atBit full).1,(atBit target).1,(atBit target).2,hit.2,Bool.true_and] at yesPair
-  refine ⟨hit.2,q,(dom q).mpr hq,?_,?_⟩
-  · intro eq; simp [eq] at yesPair
-  · intro v hv ne
-    have inside : (v,rows v ^^^ cols v)∈difTable ws := by
-      rw [difTable_eq]; exact List.mem_map.mpr ⟨v,List.mem_toFinset.mp hv,rfl⟩
-    by_contra diff
-    have d : (rows v ^^^ cols v).testBit (66*q+r) = true := by
-      rw [Nat.testBit_xor,(atBit v).1,(atBit v).2]
-      cases a : v.testBit r <;> cases b : v.testBit q <;> simp_all
-    have falseBit := inExcept inside ne d
-    rw [good.2] at falseBit
-    contradiction
-theorem matrixEdge_sound {i j : Nat} {ws : List Nat} (ne : i ≠ j)
-    (pass : sensorEdge (i,sensitive (difTable ws) i) (j,sensitive (difTable ws) j) = true) :
-    Clash full target ws.toFinset i j := by
-  let shared := sensitive (difTable ws) i &&& sensitive (difTable ws) j
-  have both (r : Nat) (h : shared.testBit r = true) : Sense full target ws.toFinset i r ∧ Sense full target ws.toFinset j r := by
-    obtain ⟨x,y⟩ := Bool.and_eq_true_iff.mp (by simpa only [shared,Nat.testBit_and] using h)
-    exact ⟨sens_sound x,sens_sound y⟩
-  change varies shared i || varies shared j = true at pass
-  rcases Bool.or_eq_true_iff.mp pass with l | h
-  · obtain ⟨r,q,hr,hq,diff⟩ := varies_pair l
-    exact ⟨ne,r,q,(both r hr).1,(both r hr).2,(both q hq).1,(both q hq).2,Or.inl diff⟩
-  · obtain ⟨r,q,hr,hq,diff⟩ := varies_pair h
-    exact ⟨ne,r,q,(both r hr).1,(both r hr).2,(both q hq).1,(both q hq).2,Or.inr diff⟩
-def sensList (ds : List (Nat × Nat)) : List Nat → List (Nat × Nat)
-  | [] => []
-  | w :: ws => (w, sensitive ds w) :: sensList ds ws
-def allEdge (a : Nat × Nat) : List (Nat × Nat) → Bool
-  | [] => true
-  | b :: bs => sensorEdge a b && allEdge a bs
-def allPairs : List (Nat × Nat) → Bool
-  | [] => true
-  | a :: rest => allEdge a rest && allPairs rest
-private theorem allEdge_sound {a : Nat × Nat} {bs : List (Nat × Nat)} (h : allEdge a bs = true) :
-    ∀ b ∈ bs, sensorEdge a b = true := by
-  induction bs with
-  | nil => intro b hb; cases hb
-  | cons b bs ih =>
-    simp only [allEdge, Bool.and_eq_true] at h
-    intro x hx
+theorem jt {C:Circuit} (fan:FanInTwo C) (rep:∀ i:Fin 64,C.eval (q5 i)=b4.testBit i.val):∃ b u,b+u<=C.size/\j0 full b4 b u h4.toFinset:=by
+ have rawValid:∀ x∈h4,g4 full x:=by unfold g4; decide
+ have rawBits:∀ i:Fin 64,h4.map (·.testBit i.val)=q5 i:=by decide
+ obtain ⟨p,S,le,sub,run⟩:=y9 fan dom rawValid rawBits rep (by unfold g4; decide) (by unfold c6; decide)
+ have ess:∀ x∈h4,∃ i j:Fin 64,b4.testBit i.val≠b4.testBit j.val /\
+  ∀ w∈h4,w≠x->w.testBit i.val=w.testBit j.val:=by decide
+ have equal:S=h4.toFinset:=gp run sub (fun x hx=>by
+  obtain ⟨i,j,ne,other⟩:=ess x hx
+  exact ⟨i.val,j.val,((dom i.val).2 i.isLt).trans ((dom j.val).2 j.isLt).symm,ne,other⟩)
+ obtain ⟨b,u,c,r⟩:=jk run
+ exact ⟨b,u,by omega,equal▸r⟩
+end c3
+namespace c3
+open b0
+def f1 (w:Nat):List Nat->List Nat
+ | []=>[w]
+ | h :: t=>if w<=h then w :: h :: t else h :: f1 w t
+theorem cn {w x:Nat} (l:List Nat):x∈f1 w l↔x=w\/x∈l:=by
+ induction l with
+ | nil=>simp [f1]
+ | cons h t ih =>
+  by_cases le:w<=h
+  · simp [f1,le]
+  · simp [f1,le,ih,or_comm,or_left_comm]
+def c9 (l:List Nat) (w a b:Nat) (ka kb:Bool):List Nat :=
+ f1 w (l.filter (fun v=>((v != a)||ka)&&((v != b)||kb)))
+theorem w8 {l w a b ka kb x}:x∈c9 l w a b ka kb↔x=w\/(x∈l/\(x≠a\/ka=true)/\(x≠b\/kb=true)):=by
+ simp [c9,cn,Bool.and_eq_true,Bool.or_eq_true,and_assoc]
+theorem jb {S:Finset Nat} {l:List Nat} {a w:Nat} {keep:Bool} (eq:l.toFinset=insert a S) (missing:a∉S):(c9 l w a a keep keep).toFinset=insert w (b0.b3 S keep a):=by
+ ext x;rw [List.mem_toFinset,w8,← List.mem_toFinset,eq]
+ cases keep <;> by_cases same:x=a <;> simp_all [b0.b3]
+theorem hy {S:Finset Nat} {l:List Nat} {a b w:Nat} {ka kb:Bool} (eq:l.toFinset=insert a (insert b S)) (ne:a≠b) (na:a∉S) (nb:b∉S):(c9 l w a b ka kb).toFinset=insert w (b0.b3 (b0.b3 S kb b) ka a):=by
+ ext x;rw [List.mem_toFinset,w8,← List.mem_toFinset,eq]
+ cases ka <;> cases kb <;> by_cases sa:x=a <;> by_cases sb:x=b <;>
+  simp_all [b0.b3,or_comm,or_left_comm]
+theorem hh (l:List Nat) (w a b:Nat) (ka kb:Bool):c9 l w b a kb ka=c9 l w a b ka kb:=by
+ simp only [c9,Bool.and_comm]
+theorem fm (d a b:Nat) (op:Bool):b5 d op b a=b5 d op a b:=by
+ cases op <;> simp [b5,Nat.and_comm,Nat.or_comm]
+def d5 (d:Nat) (l:List Nat) (z:Nat):=z != 0&&z != d && !l.contains z
+theorem fx {d z} {l:List Nat} (nc:c6 d z) (new:z∉l.toFinset):d5 d l z=true:=by
+ have h:z∉l:=by simpa using new
+ simp [d5,h,nc.1,nc.2]
+def g0:=[false,true]
+def m1 (w:Nat):List Nat->List Nat
+ | []=>[w]
+ | h :: t=>match Nat.ble w h with | true=>w :: h :: t | false=>h :: m1 w t
+theorem cd (w:Nat) (l:List Nat):m1 w l=f1 w l:=by
+ induction l with
+ | nil=>rfl
+ | cons h t ih =>
+  simp only [m1,f1]
+  cases hb:Nat.ble w h with
+  | true =>
+   have hle:w<=h:=Nat.le_of_ble_eq_true hb;simp [hle]
+  | false =>
+   have hnle:¬(w<=h):=fun hle=>by have:=Nat.ble_eq_true_of_le hle; simp [hb] at this
+   simp [hnle,ih]
+def m3 (a b:Nat) (ka kb:Bool):List Nat->List Nat
+ | []=>[]
+ | v :: vs =>
+  match (ka || !Nat.beq v a)&&(kb || !Nat.beq v b) with
+  | true=>v :: m3 a b ka kb vs
+  | false=>m3 a b ka kb vs
+theorem ck (a b:Nat) (ka kb:Bool) (l:List Nat):m3 a b ka kb l=l.filter (fun v=>((v != a)||ka)&&((v != b)||kb)):=by
+ induction l with
+ | nil=>rfl
+ | cons v vs ih =>
+  have h1:(ka || !Nat.beq v a)=((v != a)||ka):=by
+   have:(v != a) = !Nat.beq v a:=rfl
+   rw [this,Bool.or_comm]
+  have h2:(kb || !Nat.beq v b)=((v != b)||kb):=by
+   have:(v != b) = !Nat.beq v b:=rfl
+   rw [this,Bool.or_comm]
+  simp only [m3,List.filter_cons,h1,h2]
+  cases ((v != a)||ka)&&((v != b)||kb) <;> simp [ih]
+def gj (l:List Nat) (w a b:Nat) (ka kb:Bool):List Nat :=
+ m1 w (m3 a b ka kb l)
+theorem dd (l:List Nat) (w a b:Nat) (ka kb:Bool):gj l w a b ka kb=c9 l w a b ka kb:=by
+ simp [gj,c9,cd,ck]
+def n9 (z:Nat):List Nat->Bool
+ | []=>false
+ | v :: vs=>match Nat.beq z v with | true=>true | false=>n9 z vs
+theorem cj (z:Nat) (l:List Nat):n9 z l=l.contains z:=by
+ induction l with
+ | nil=>rfl
+ | cons v vs ih =>
+  have hbeq:(z==v)=Nat.beq z v:=rfl;simp only [n9,List.contains_cons,hbeq]
+  cases Nat.beq z v <;> simp [ih]
+def l1 (d:Nat) (l:List Nat) (z:Nat):Bool :=
+ match Nat.beq z 0 with
+ | true=>false
+ | false=>match Nat.beq z d with
+  | true=>false
+  | false => !n9 z l
+theorem m4 (d:Nat) (l:List Nat) (z:Nat):l1 d l z=d5 d l z:=by
+ have h0:(z != 0) = !Nat.beq z 0:=rfl;have hd:(z != d) = !Nat.beq z d:=rfl;simp only [l1,d5,h0,hd,cj]
+ cases Nat.beq z 0 <;> cases Nat.beq z d <;> rfl
+theorem bv {z x:Nat} {l:List Nat} (h:x∈f1 z l):x=z\/x∈l:=by
+ induction l with
+ | nil=>simp [f1] at h; exact Or.inl h
+ | cons a t ih =>
+  simp only [f1] at h
+  split at h
+  · cases List.mem_cons.mp h with
+    | inl e=>exact Or.inl e
+    | inr m=>exact Or.inr m
+  · cases List.mem_cons.mp h with
+    | inl e=>exact Or.inr (e▸List.mem_cons_self ..)
+    | inr m =>
+     cases ih m with
+     | inl e=>exact Or.inl e
+     | inr mt=>exact Or.inr (List.mem_cons_of_mem _ mt)
+theorem r5 {z:Nat} {l:List Nat} (hl:b2 l=true) (hni:z∉l):b2 (f1 z l)=true:=by
+ induction l with
+ | nil=>rfl
+ | cons a t ih =>
+  simp only [f1]
+  split
+  · rename_i hle
+    have hne:z≠a:=fun e=>hni (e▸List.mem_cons_self ..)
+    have hlt:z < a:=Nat.lt_of_le_of_ne hle hne;apply d7 _ hl;intro x hx
     cases List.mem_cons.mp hx with
-    | inl eq => subst eq; exact h.1
-    | inr mem => exact ih h.2 x mem
-private theorem mem_sensList {ds : List (Nat × Nat)} {vs : List Nat} {w : Nat} (hw : w ∈ vs) :
-    (w, sensitive ds w) ∈ sensList ds vs := by
+    | inl e=>subst e; exact hlt
+    | inr m=>exact Nat.lt_trans hlt (d4 hl x m)
+  · rename_i hnle
+    have hlt:a < z:=Nat.lt_of_not_le hnle
+    have ht_ni:z∉t:=fun m=>hni (List.mem_cons_of_mem _ m)
+    apply d7 _ (ih (f0 hl) ht_ni);intro x hx
+    cases bv hx with
+    | inl e=>subst e; exact hlt
+    | inr m=>exact d4 hl x m
+theorem y0 (p:Nat->Bool) {l:List Nat} (hl:b2 l=true):b2 (l.filter p)=true:=by
+ induction l with
+ | nil=>rfl
+ | cons a t ih =>
+  simp only [List.filter_cons]
+  split
+  · apply d7 _ (ih (f0 hl))
+    intro x hx;exact d4 hl x (List.mem_filter.mp hx).1
+  · exact ih (f0 hl)
+theorem z9 {ws:List Nat} {z a b:Nat} {ka kb:Bool} (hl:b2 ws=true) (hz:z∉ws):b2 (c9 ws z a b ka kb)=true :=
+ r5 (y0 _ hl) (fun hm=>hz (List.mem_filter.mp hm).1)
+theorem m6 {d z:Nat} {l:List Nat} (h:d5 d l z=true):z∉l:=by
+ simp only [d5,Bool.and_eq_true,Bool.not_eq_true'] at h;intro hm;have hc:l.contains z=true:=List.contains_iff_mem.mpr hm;rw [hc] at h
+ cases h.2
+theorem bf (b:Bool):b∈g0:=by cases b <;> decide
+def p3 (d:Nat) (l:List Nat):List (List Nat) :=
+ l.flatMap fun a =>
+  let z:=b6 d a
+  if d5 d l z then g0.map (fun k=>c9 l z a a k k) else []
+def l0 (d:Nat) (l:List Nat):List (List Nat) :=
+ l.flatMap fun a=>l.flatMap fun b =>
+  if b < a then g0.flatMap (fun op =>
+   let z:=b5 d op a b
+   if d5 d l z then g0.flatMap (fun ka=>g0.map (fun kb=>c9 l z a b ka kb))
+   else []) else []
+theorem jz {d l a} (ha:a∈l) (k:Bool) (pass:d5 d l (b6 d a)=true):c9 l (b6 d a) a a k k∈p3 d l:=by
+ apply List.mem_flatMap.mpr;refine ⟨a,ha,?_⟩;simp only [pass,if_true];exact List.mem_map.mpr ⟨k,bf k,rfl⟩
+theorem fw {d l a b} (ha:a∈l) (hb:b∈l) (lt:b<a) (op ka kb:Bool) (pass:d5 d l (b5 d op a b)=true):c9 l (b5 d op a b) a b ka kb∈l0 d l:=by
+ apply List.mem_flatMap.mpr;refine ⟨a,ha,List.mem_flatMap.mpr ⟨b,hb,?_⟩⟩;simp only [lt,if_true];apply List.mem_flatMap.mpr;refine ⟨op,bf op,?_⟩;simp only [pass,if_true];exact List.mem_flatMap.mpr ⟨ka,bf ka,List.mem_map.mpr ⟨kb,bf kb,rfl⟩⟩
+theorem kh {d l a b} (ha:a∈l) (hb:b∈l) (ne:a≠b) (op ka kb:Bool) (pass:d5 d l (b5 d op a b)=true):c9 l (b5 d op a b) a b ka kb∈l0 d l:=by
+ rcases Nat.lt_or_gt_of_ne ne with lt|lt
+ · have h:=fw (d:=d) hb ha lt op kb ka (by simpa only [fm d a b] using pass)
+   rwa [fm d a b,hh] at h
+ · exact fw ha hb lt op ka kb pass
+theorem jd {d out b u:Nat} {S:Finset Nat} {l:List Nat} (r:j0 d out b u S) (repr:l.toFinset=S):(b=0/\u=0/\l.toFinset={out})\/(∃ u',u=u'+1/\∃ t∈p3 d l,j0 d out b u' t.toFinset)\/(∃ b',b=b'+1/\∃ t∈l0 d l,j0 d out b' u t.toFinset):=by
+ cases r with
+ | done=>exact Or.inl ⟨rfl,rfl,repr⟩
+ | unary a k na fresh nc run =>
+  have ha:a∈l:=by rw [←List.mem_toFinset,repr]; simp
+  have pass:=fx nc (repr▸fresh);exact Or.inr (Or.inl ⟨_,rfl,_,jz ha k pass,(jb repr na).symm▸run⟩)
+ | binary a b op ka kb ne na nb fresh nc run =>
+  have ha:a∈l:=by rw [←List.mem_toFinset,repr]; simp
+  have hb:b∈l:=by rw [←List.mem_toFinset,repr]; simp
+  have pass:=fx nc (repr▸fresh);exact Or.inr (Or.inr ⟨_,rfl,_,kh ha hb ne op ka kb pass,(hy repr ne na nb).symm▸run⟩)
+end c3
+namespace c3
+structure State where
+ words:List Nat
+ bin:Nat
+ inv:Nat
+deriving BEq,DecidableEq
+def c2 (d out:Nat) (s:State):Prop :=
+ ∃ b u,b<=s.bin/\u<=s.inv/\j0 d out b u s.words.toFinset
+def y1 (out:Nat) (s:State):Bool :=
+ s.words.contains out&&s.words.all (· == out)
+def n5 (d:Nat) (s:State):List State :=
+ (if s.inv=0 then [] else (p3 d s.words).map fun t=>⟨t,s.bin,s.inv-1⟩) ++
+ (if s.bin=0 then [] else (l0 d s.words).map fun t=>⟨t,s.bin-1,s.inv⟩)
+theorem dz {d out:Nat} {s:State} (fits:c2 d out s):y1 out s=true\/∃ t∈n5 d s,c2 d out t:=by
+ obtain ⟨b,u,bfit,ufit,run⟩:=fits
+ rcases jd run rfl with term|⟨u',eq,t,mem,kid⟩|⟨b',eq,t,mem,kid⟩
+ · left
+   have has:out∈s.words:=by rw [← List.mem_toFinset,term.2.2]; simp
+   have all (x:Nat) (hx:x∈s.words):(x==out)=true:=by
+    rw [← List.mem_toFinset,term.2.2] at hx;exact beq_iff_eq.mpr (Finset.mem_singleton.mp hx)
+   exact Bool.and_eq_true_iff.mpr ⟨List.contains_iff_mem.mpr has,List.all_eq_true.mpr all⟩
+ · right
+   have nz:s.inv≠0:=by omega
+   let z:State:=⟨t,s.bin,s.inv-1⟩;refine ⟨z,List.mem_append_left _ ?_,b,u',bfit,?_,kid⟩
+   · simp only [nz,ite_false]
+     exact List.mem_map.mpr ⟨t,mem,rfl⟩
+   · change u'<=s.inv-1
+     omega
+ · right
+   have nz:s.bin≠0:=by omega
+   let z:State:=⟨t,s.bin-1,s.inv⟩;refine ⟨z,List.mem_append_right _ ?_,b',u,?_,ufit,kid⟩
+   · simp only [nz,ite_false]
+     exact List.mem_map.mpr ⟨t,mem,rfl⟩
+   · change b'<=s.bin-1
+     omega
+end c3
+namespace b7
+open b0
+def fy (s:Finset Nat) (r q:Nat):Prop :=
+ ∀ w∈s,w.testBit r=true->w.testBit q=true
+def w2 (d out:Nat) (s:Finset Nat) (nots:Nat):Prop :=
+ ∃ h:Nat->Nat,(∀ r,h r < 2^nots) /\
+  ∀ r q,d.testBit r=true->d.testBit q=true->fy s r q →
+   h r<=h q/\(h r=h q->out.testBit r=true->out.testBit q=true)
+theorem gr (d out:Nat):w2 d out {out} 0:=by
+ refine ⟨fun _=>0,by simp,?_⟩
+ intro r q dr dq sub
+ exact ⟨le_rfl,fun _=>sub out (Finset.mem_singleton_self _)⟩
+theorem gg {s:Finset Nat} {b:Bool} {a w:Nat}:w∈b3 s b a↔w∈s\/(b=true/\w=a):=by
+ cases b <;> simp [b0.b3,or_comm]
+theorem fk {d out a b k:Nat} {ss:Finset Nat} {op ka kb:Bool} (prev:w2 d out (insert (b5 d op a b) (b3 (b3 ss kb b) ka a)) k):w2 d out (insert a (insert b ss)) k:=by
+ obtain ⟨h,rng,prior⟩:=prev;refine ⟨h,rng,?_⟩;intro r q dr dq sub;apply prior r q dr dq;intro w hw
+ rcases Finset.mem_insert.mp hw with rfl | mem
+ · have A:=sub a (Finset.mem_insert_self _ _)
+   have B:=sub b (Finset.mem_insert_of_mem (Finset.mem_insert_self _ _))
+   cases op <;> simp [b5,Nat.testBit_and,Nat.testBit_or,dr,dq] <;> tauto
+ · rcases gg.mp mem with mem | ⟨_,rfl⟩
+   · rcases gg.mp mem with base | ⟨_,rfl⟩
+     · exact sub w (by simp [base])
+     · exact sub _ (by simp)
+   · exact sub _ (by simp)
+theorem gf {d out a k:Nat} {ss:Finset Nat} {keep:Bool} (prev:w2 d out (insert (b6 d a) (b3 ss keep a)) k):w2 d out (insert a ss) (k+1):=by
+ obtain ⟨h,rng,prior⟩:=prev
+ let f (r:Nat):=(if a.testBit r then 2^k else 0)+h r
+ refine ⟨f,?_,?_⟩
+ · intro r
+   have hr:=rng r;simp only [f,pow_succ]; split <;> omega
+ · intro r q dr dq sub
+   have mono:=sub a (Finset.mem_insert_self _ _)
+   by_cases same:a.testBit r=a.testBit q
+   · have c9:fy (insert (b6 d a) (b3 ss keep a)) r q:=by
+      intro w hw
+      rcases Finset.mem_insert.mp hw with rfl | mem
+      · simp [b6,Nat.testBit_xor,Nat.testBit_and,dr,dq,same]
+      · rcases gg.mp mem with h | ⟨_,rfl⟩
+        · exact sub w (by simp [h])
+        · exact mono
+     obtain ⟨le,stable⟩:=prior r q dr dq c9;simp only [f,same]
+     exact ⟨by omega,fun eq=>stable (by omega)⟩
+   · have ar:a.testBit r=false:=by cases e:a.testBit r <;> simp_all
+     have aq:a.testBit q=true:=by cases e:a.testBit q <;> simp_all
+     have hr:=rng r;simp only [f,ar,aq,Bool.false_eq_true,if_false,if_true,zero_add]
+     exact ⟨by omega,fun eq=>False.elim (by omega)⟩
+def d2 (out r:Nat):List Nat->Nat
+ | []=>0
+ | q :: rest=>(if out.testBit r && !out.testBit q then 1 else 0)+d2 out q rest
+def k7 (d:Nat) (s:Finset Nat) (r:Nat):List Nat->Prop
+ | []=>d.testBit r=true
+ | q :: rest=>d.testBit r=true/\fy s r q/\k7 d s q rest
+theorem w6 {d r:Nat} {s:Finset Nat} {xs:List Nat} (hc:k7 d s r xs):d.testBit r=true:=by cases xs <;> simp_all [k7]
+theorem z6 {d out k r:Nat} {s:Finset Nat} {xs:List Nat} (rank:w2 d out s k) (chain:k7 d s r xs):d2 out r xs < 2^k:=by
+ obtain ⟨h,rng,stable⟩:=rank
+ suffices h r+d2 out r xs < 2^k by omega
+ induction xs generalizing r with
+ | nil=>simpa [d2] using rng r
+ | cons q rest ih =>
+  obtain ⟨dr,sub,tail⟩:=chain;have sum:=ih tail;obtain ⟨le,eq⟩:=stable r q dr (w6 tail) sub
+  by_cases drop:out.testBit r=true/\out.testBit q=false
+  · have ne:h r≠h q:=by intro e; have:=eq e drop.1; simp_all
+    simp only [d2,drop.1,drop.2,Bool.not_false,Bool.and_self,if_true];omega
+  · have zero:(out.testBit r && !out.testBit q)=false:=by cases a:out.testBit r <;> cases b:out.testBit q <;> simp_all
+    simp only [d2,zero,Bool.false_eq_true,if_false,zero_add];omega
+end b7
+namespace b7
+def z2 (w r:Nat):Bool:=Nat.beq (Nat.land (Nat.shiftRight w r) 1) 1
+theorem x3 (w r:Nat):z2 w r=w.testBit r:=by
+ simp [z2,Nat.testBit]; rfl
+def j1 (out r:Nat):List Nat->Nat
+ | []=>0
+ | q :: rest=>Nat.add (match z2 out r && !z2 out q with | true=>1 | false=>0) (j1 out q rest)
+theorem s6 (out r:Nat) (xs:List Nat):j1 out r xs=d2 out r xs:=by
+ induction xs generalizing r with
+ | nil=>rfl
+ | cons q rest ih =>
+  simp only [j1,d2,x3,ih]
+  cases out.testBit r && !out.testBit q <;> rfl
+def bd:List Nat->Nat->Nat->Bool
+ | [],_,_=>true
+ | w :: ws,r,q=>(!z2 w r||z2 w q)&&bd ws r q
+def x2 (d:Nat) (ws:List Nat) (r:Nat):List Nat->Bool
+ | []=>z2 d r
+ | q :: xs=>z2 d r&&bd ws r q&&x2 d ws q xs
+def v0:List Nat->Nat->Nat->Bool
+ | [],_,_=>true
+ | w :: ws,r,q=>(!w.testBit r||w.testBit q)&&v0 ws r q
+theorem gb {ws:List Nat} {r q:Nat} (ok:v0 ws r q=true):∀ w∈ws,w.testBit r=true->w.testBit q=true:=by
+ induction ws with
+ | nil=>intro w hw; cases hw
+ | cons u us ih =>
+  simp only [v0,Bool.and_eq_true,Bool.or_eq_true,Bool.not_eq_true'] at ok;intro w hw hr
+  cases List.mem_cons.mp hw with
+  | inl eq =>
+   subst eq
+   cases ok.1 with
+   | inl h=>rw [h] at hr; cases hr
+   | inr h=>exact h
+  | inr mem=>exact ih ok.2 w mem hr
+def v5 (d:Nat) (ws:List Nat) (r:Nat):List Nat->Bool
+ | []=>d.testBit r
+ | q :: xs=>d.testBit r&&v0 ws r q&&v5 d ws q xs
+theorem dl {ws:List Nat} {r q:Nat} (ok:v0 ws r q=true):fy ws.toFinset r q:=by
+ intro w hw hr;exact gb ok w (List.mem_toFinset.mp hw) hr
+theorem gc (ws:List Nat) (r q:Nat):bd ws r q=v0 ws r q:=by
+ induction ws with
+ | nil=>rfl
+ | cons w ws ih=>simp only [bd,v0,x3,ih]
+theorem gk (d:Nat) (ws:List Nat) (r:Nat) (xs:List Nat):x2 d ws r xs=v5 d ws r xs:=by
+ induction xs generalizing r with
+ | nil=>simp only [x2,v5,x3]
+ | cons q xs ih=>simp only [x2,v5,x3,gc,ih]
+theorem ff {d:Nat} {ws:List Nat} {r:Nat} {xs:List Nat} (ok:v5 d ws r xs=true):k7 d ws.toFinset r xs:=by
+ induction xs generalizing r with
+ | nil=>exact ok
+ | cons q xs ih =>
+  simp only [v5,Bool.and_eq_true_iff] at ok;exact ⟨ok.1.1,dl ok.1.2,ih ok.2⟩
+end b7
+namespace b7
+open c3
+theorem t6 {d out b u:Nat} {s:Finset Nat} (run:j0 d out b u s):w2 d out s u:=by
+ induction run with
+ | done=>exact gr _ _
+ | unary _ _ _ _ _ _ ih=>exact gf ih
+ | binary _ _ _ _ _ _ _ _ _ _ _ ih=>exact fk ih
+theorem n0 {d out b u r:Nat} {ws xs:List Nat} (run:j0 d out b u ws.toFinset) (h:v5 d ws r xs=true):d2 out r xs < 2^u :=
+ z6 (t6 run) (ff h)
+end b7
+namespace b7
+def p1 (scope w:Nat):Bool :=
+ let yes:=scope&&&w
+ yes != 0&&yes != scope
+theorem cl {w:Nat} (nz:w≠0):∃ r,w.testBit r=true:=by
+ by_contra! no;apply nz
+ exact Nat.eq_of_testBit_eq (fun i=>by simpa using no i)
+theorem r1 {scope w:Nat} (ok:p1 scope w=true):∃ r q,scope.testBit r=true/\scope.testBit q=true/\w.testBit r≠w.testBit q:=by
+ obtain ⟨yes,ne⟩:=Bool.and_eq_true_iff.mp ok;obtain ⟨r,hr⟩:=cl (bne_iff_ne.mp yes);rw [Nat.testBit_and,Bool.and_eq_true_iff] at hr
+ have neg:∃ q,scope.testBit q=true/\w.testBit q=false:=by
+  by_contra! no;apply (bne_iff_ne.mp ne);apply Nat.eq_of_testBit_eq;intro i
+  cases e:scope.testBit i <;> simp_all [Nat.testBit_and]
+ obtain ⟨q,hq,hv⟩:=neg
+ exact ⟨r,q,hr.1,hq,by simp [hr.2,hv]⟩
+def k1 (a b:Nat×Nat):Bool :=
+ let shared:=a.2&&&b.2
+ p1 shared a.1||p1 shared b.1
+end b7
+namespace b7
+def m2 (mono:Bool) (pos neg:Nat):=if mono then pos^^^(pos&&&neg) else pos^^^neg
+end b7
+namespace b7.c4
+open c3
+def tile (s:Nat) (f:Nat→Nat):Nat→Nat
+ | 0=>0
+ | n+1=>2^s*tile s (fun x=>f (x+1)) n+f 0
+theorem n7 (s:Nat) (f:Nat→Nat) (bounded:∀ k,f k < 2^s) (n a p:Nat) (hp:p<s):(tile s f n).testBit (s*a+p)=(decide (a<n)&&(f a).testBit p):=by
+ induction n generalizing f a with
+ | zero=>simp [tile]
+ | succ n ih =>
+  rw [tile,Nat.testBit_two_pow_mul_add _ (bounded 0)]
+  cases a with
+  | zero=>simp [hp]
+  | succ a =>
+   have eq:s*(a+1)+p=s+(s*a+p):=by simp [Nat.mul_add,Nat.add_comm,Nat.add_left_comm]
+   have ge:¬ s+(s*a+p)<s:=by omega
+   simp only [eq,ge,ite_false,Nat.add_sub_cancel_left]
+   simpa using ih (fun x=>f (x+1)) (fun k=>bounded _) a
+theorem dh (s:Nat) (f:Nat→Nat) (n w:Nat):tile s f n*w=tile s (fun x=>f x*w) n:=by
+ induction n generalizing f with
+ | zero=>simp [tile]
+ | succ n ih =>
+  simp only [tile,Nat.add_mul,Nat.mul_assoc];rw [ih]
+def jv (s:Nat):=tile s (fun _=>1) 64
+def clip (w:Nat):=w&&&full
+def w4:Nat :=
+ let a:=1|||(1<<<66)
+ let b:=a|||(a<<<132)
+ let c:=b|||(b<<<264)
+ let d:=c|||(c<<<528)
+ let e:=d|||(d<<<1056)
+ e|||(e<<<2112)
+def q7:Nat :=
+ let a:=1|||(1<<<65)
+ let b:=a|||(a<<<130)
+ let c:=b|||(b<<<260)
+ let d:=c|||(c<<<520)
+ let e:=d|||(d<<<1040)
+ e|||(e<<<2080)
+theorem bk:w4=jv 66:=by decide +kernel
+theorem z8:q7=jv 65:=by decide +kernel
+def rows (w:Nat):=w4*clip w
+def ch (w:Nat):=(q7*clip w)&&&w4
+def cols (w:Nat):=ch w*full
+theorem s2 (w:Nat):clip w < 2^64:=Nat.and_lt_two_pow w (by decide)
+theorem fb (w r:Nat) (hr:r<64):(clip w).testBit r=w.testBit r:=by
+ have f:full.testBit r=true:=by rw [show full=2^64-1 by decide,Nat.testBit_two_pow_sub_one];simp [hr]
+ simp [clip,Nat.testBit_and,f]
+theorem fp (w:Nat):ch w=tile 66 (fun q=> if (clip w).testBit q then 1 else 0) 64:=by
+ apply Nat.eq_of_testBit_eq;intro j;let q:=j/66;let p:=j % 66
+ have hp:p<66:=Nat.mod_lt _ (by decide)
+ have pos:66*q+p=j:=by dsimp [q,p];omega
+ simp only [ch,z8,bk,jv,dh,Nat.one_mul,Nat.testBit_and]
+ rw [←pos,n7 66 (fun _=>1) (by intro; decide) 64 q p hp,
+  n7 66 (fun t=>if (clip w).testBit t then 1 else 0) (by intro t;split <;> decide) 64 q p hp]
+ by_cases hq:q<64
+ · by_cases z:p=0
+   · rw [z]
+     have align:66*q+0=65*q+q:=by omega
+     rw [align,n7 65 (fun _=>clip w) (by intro; exact lt_trans (s2 w) (by decide)) 64 q q (by omega)]
+     cases h:(clip w).testBit q <;> simp [hq,h]
+   · have one:(1:Nat).testBit p=false:=Nat.testBit_lt_two_pow (Nat.one_lt_two_pow (by omega))
+     cases h:(clip w).testBit q <;> simp [hq,h,one]
+ · simp [hq]
+theorem dk (w:Nat):rows w=tile 66 (fun _=>clip w) 64:=by simp [rows,bk,jv,dh]
+theorem gn (w:Nat):cols w=tile 66 (fun q=> if (clip w).testBit q then full else 0) 64:=by
+ rw [cols,fp,dh];congr 1
+ funext q
+ split <;> simp
+end b7.c4
+namespace b7.c4
+open c3
+def b9:Nat:=rows b4&&&cols (full^^^b4)
+theorem z5:b9=(rows b4&&&cols (full^^^b4)):=rfl
+def bad (mono:Bool):List Nat->Nat
+ | []=>0
+ | w::ws=>m2 mono (rows w) (cols w)|||bad mono ws
+def kd (mono:Bool) (ws:List Nat):Bool:=(b9&&&bad mono ws) != b9
+theorem rbit (w q p:Nat) (hq:q<64) (hp:p<66):(rows w).testBit (66*q+p)=(clip w).testBit p:=by
+ rw [dk,n7 66 (fun _=>clip w) (by intro;exact lt_trans (s2 _) (by decide)) 64 q p hp]
+ simp [hq]
+theorem kn (w q p:Nat) (hq:q<64) (hp:p<64):(cols w).testBit (66*q+p)=w.testBit q:=by
+ rw [gn,n7 66 (fun t=>if (clip w).testBit t then full else 0) (by intro;split <;> decide) 64 q p (by omega),fb _ _ hq]
+ have f:full.testBit p=true:=by rw [show full=2^64-1 by decide,Nat.testBit_two_pow_sub_one];simp [hp]
+ cases h:w.testBit q <;> simp [hq,h,f]
+theorem witness {mono:Bool} {ws:List Nat} (ok:kd mono ws=true):∃ p q,full.testBit p=true/\full.testBit q=true/\b4.testBit p=true/\b4.testBit q=false/\∀ w∈ws,(if mono then w.testBit p && !(w.testBit q) else xor (w.testBit p) (w.testBit q))=false:=by
+ have ne:=bne_iff_ne.mp ok
+ obtain ⟨j,hj⟩:∃ j,(b9&&&bad mono ws).testBit j≠b9.testBit j:=by
+  by_contra! no;exact ne (Nat.eq_of_testBit_eq no)
+ rw [Nat.testBit_and] at hj
+ have h:b9.testBit j=true/\(bad mono ws).testBit j=false:=by
+  cases h1:b9.testBit j <;> cases h2:(bad mono ws).testBit j <;> simp_all
+ let q:=j/66;let p:=j % 66
+ have hp0:p<66:=Nat.mod_lt _ (by decide)
+ have eq:66*q+p=j:=by dsimp [q,p];omega
+ have hit:=h.1;rw [←eq,z5,Nat.testBit_and,Bool.and_eq_true_iff] at hit;have raw:=hit.1
+ rw [dk,n7 66 _ (by intro; exact lt_trans (s2 _) (by decide)) 64 q p hp0,Bool.and_eq_true_iff,decide_eq_true_eq] at raw
+ have hq:=raw.1
+ have hp:p<64:=by
+  by_contra! ge
+  have no:=Nat.testBit_lt_two_pow (x:=clip b4) (i:=p) (lt_of_lt_of_le (s2 b4) (Nat.pow_le_pow_right (by decide) ge))
+  exact Bool.noConfusion (no.symm.trans raw.2)
+ have dom (r:Nat) (hr:r<64):full.testBit r=true:=by
+  rw [show full=2^64-1 by decide,Nat.testBit_two_pow_sub_one];simp [hr]
+ have neg:=hit.2;rw [kn _ _ _ hq hp,Nat.testBit_xor,dom _ hq] at neg
+ refine ⟨p,q,dom _ hp,dom _ hq,by simpa [fb _ _ hp] using raw.2,by simpa using neg,?_⟩
+ intro w hw;have clear {vs:List Nat} (h:(bad mono vs).testBit j=false) (inc:w∈vs) :
+  (m2 mono (rows w) (cols w)).testBit j=false:=by
   induction vs with
-  | nil => cases hw
-  | cons v vs ih =>
-    cases List.mem_cons.mp hw with
-    | inl eq => subst eq; exact List.mem_cons_self ..
-    | inr mem => exact List.mem_cons_of_mem _ (ih mem)
-private theorem allPairs_sens {ds : List (Nat × Nat)} {vs : List Nat}
-    (hord : isStrictAsc vs = true) (hp : allPairs (sensList ds vs) = true) :
-    ∀ i ∈ vs, ∀ j ∈ vs, i < j → sensorEdge (i, sensitive ds i) (j, sensitive ds j) = true := by
-  induction vs with
-  | nil => intro i hi; cases hi
-  | cons v vs ih =>
-    simp only [sensList, allPairs, Bool.and_eq_true] at hp
-    have hlt := isStrictAsc_lt_all hord
-    intro i hi j hj hij
+  | nil=>simp at inc
+  | cons x xs ih =>
+   simp only [bad,Nat.testBit_or,Bool.or_eq_false_iff] at h
+   rcases List.mem_cons.mp inc with same|rest
+   · exact same▸h.1
+   · exact ih h.2 rest
+ have dm:=clear h.2 hw;rw [←eq] at dm
+ cases mono <;> simp only [m2,Bool.false_eq_true,ite_false,ite_true,Nat.testBit_and,Nat.testBit_xor,rbit _ _ _ hq hp0,kn _ _ _ hq hp,fb _ _ hp] at dm ⊢ <;>
+  cases a:w.testBit p <;> cases b:w.testBit q <;> simp_all
+theorem gy {s:State} (ok:kd (s.inv==0) s.words=true):¬ c2 full b4 s:=by
+ obtain ⟨p,q,dp,dq,op,oq,agree⟩:=witness ok
+ rintro ⟨b,u,_,fit,run⟩
+ by_cases h:s.inv=0
+ · have eu:u=0:=by omega
+   subst u;obtain ⟨rank,bound,stable⟩:=t6 run
+   have le:fy s.words.toFinset p q:=by
+    intro w hw wp;have f:=agree w (List.mem_toFinset.mp hw);simpa [h,wp] using f
+   have eq:rank p=rank q:=by have bp:=bound p; have bq:=bound q; simp at bp bq; omega
+   have cq:=(stable p q dp dq le).2 eq op
+   simp_all
+ · obtain ⟨_,path⟩:=run.binRun.oldRun
+   have eo:=path.agree p q (dp.trans dq.symm) (by
+    intro w hw;have f:=agree w (List.mem_toFinset.mp hw)
+    cases a:w.testBit p <;> cases b:w.testBit q <;> simp_all)
+   simp_all
+end b7.c4
+namespace b7.c4
+open c3 g6.f3
+def p9 (stride:Nat):Nat->Nat->Nat
+ | 0,x=>x
+ | n+1,x =>
+  let a:=p9 stride n x
+  a|||(a>>>(stride*2^n))
+theorem y2 {stride n x j:Nat} (hit:(p9 stride n x).testBit j=true):∃ q < 2^n,x.testBit (stride*q+j)=true:=by
+ induction n generalizing j with
+ | zero=>exact ⟨0,by decide,by simpa [p9] using hit⟩
+ | succ n ih =>
+  simp only [p9,Nat.testBit_or,Nat.testBit_shiftRight,Bool.or_eq_true] at hit
+  rcases hit with h|h
+  · obtain ⟨q,hq,yes⟩:=ih h
+    exact ⟨q,by rw [Nat.pow_succ];omega,yes⟩
+  · obtain ⟨q,hq,yes⟩:=ih h
+    refine ⟨q+2^n,by rw [Nat.pow_succ];omega,?_⟩
+    simpa [Nat.mul_add,Nat.add_comm,Nat.add_left_comm,Nat.add_assoc] using yes
+def c5:Nat:=rows full&&&(rows b4^^^cols b4)
+theorem bt:c5=(rows full&&&(rows b4^^^cols b4)):=rfl
+def c7:List Nat->List (Nat×Nat)
+ | []=>[]
+ | w :: ws=>(w,rows w^^^cols w) :: c7 ws
+theorem y8 (ws:List Nat):c7 ws=ws.map (fun w=>(w,rows w^^^cols w)):=by
+ induction ws with
+ | nil=>rfl
+ | cons w ws ih=>simp [c7,ih]
+def d6 (i:Nat):List (Nat×Nat)->Nat
+ | []=>0
+ | p :: ps=>if p.1==i then d6 i ps else p.2|||d6 i ps
+def d9 (ds:List (Nat×Nat)) (i:Nat) :=
+ p9 66 6 (c5^^^(c5&&&d6 i ds))&&&full
+theorem jg {w i p val:Nat} {ds:List (Nat×Nat)} (mem:(w,val)∈ds) (ne:w≠i) (h:val.testBit p=true):(d6 i ds).testBit p=true:=by
+ induction ds with
+ | nil=>cases mem
+ | cons cur tail ih =>
+  cases List.mem_cons.mp mem with
+  | inl eq =>
+   subst eq;have hne:(w==i)=false:=beq_false_of_ne ne;simp [d6,hne,Nat.testBit_or,h]
+  | inr later =>
+   simp only [d6]
+   split
+   · exact ih later
+   · simp only [Nat.testBit_or,Bool.or_eq_true]; exact Or.inr (ih later)
+theorem q4 {w r:Nat} {ws:List Nat} (hit:(d9 (c7 ws) w).testBit r=true):f5 full b4 ws.toFinset w r:=by
+ simp only [d9,Nat.testBit_and,Bool.and_eq_true_iff] at hit;obtain ⟨q,hq,yes⟩:=y2 hit.1
+ have dom (i:Nat):full.testBit i=true↔i<64:=by
+  rw [show full=2^64-1 by decide,Nat.testBit_two_pow_sub_one]
+  simp
+ have hr:=(dom r).mp hit.2;change q<64 at hq
+ have atBit (v:Nat):(rows v).testBit (66*q+r)=v.testBit r/\(cols v).testBit (66*q+r)=v.testBit q:=by
+  have bound (n:Nat):clip n < 2^64:=Nat.and_lt_two_pow _ (by decide)
+  constructor
+  · rw [dk,n7 66 _ (by intro;exact lt_trans (bound _) (by decide)) 64 q r (by omega)]
+    simp [hq,clip,Nat.testBit_and,hit.2]
+  · rw [gn,n7 66 _ (by intro;split <;> decide) 64 q r (by omega)]
+    cases e:v.testBit q <;> simp [hq,clip,Nat.testBit_and,e,(dom q).mpr hq,hit.2]
+ have good:c5.testBit (66*q+r)=true/\(d6 w (c7 ws)).testBit (66*q+r)=false:=by
+  rw [Nat.testBit_xor,Nat.testBit_and] at yes
+  cases a:c5.testBit (66*q+r) <;> cases b:(d6 w (c7 ws)).testBit (66*q+r) <;> simp_all
+ have yesPair:=good.1;simp only [bt,Nat.testBit_and,Nat.testBit_xor,(atBit full).1,(atBit b4).1,(atBit b4).2,hit.2,Bool.true_and] at yesPair;refine ⟨hit.2,q,(dom q).mpr hq,?_,?_⟩
+ · intro eq; simp [eq] at yesPair
+ · intro v hv ne
+   have inside:(v,rows v^^^cols v)∈c7 ws:=by
+    rw [y8]; exact List.mem_map.mpr ⟨v,List.mem_toFinset.mp hv,rfl⟩
+   by_contra diff
+   have d:(rows v^^^cols v).testBit (66*q+r)=true:=by
+    rw [Nat.testBit_xor,(atBit v).1,(atBit v).2]
+    cases a:v.testBit r <;> cases b:v.testBit q <;> simp_all
+   have falseBit:=jg inside ne d;rw [good.2] at falseBit
+   contradiction
+theorem p6 {i j:Nat} {ws:List Nat} (ne:i≠j) (pass:k1 (i,d9 (c7 ws) i) (j,d9 (c7 ws) j)=true):j5 full b4 ws.toFinset i j:=by
+ let shared:=d9 (c7 ws) i&&&d9 (c7 ws) j
+ have both (r:Nat) (h:shared.testBit r=true):f5 full b4 ws.toFinset i r/\f5 full b4 ws.toFinset j r:=by
+  obtain ⟨x,y⟩:=Bool.and_eq_true_iff.mp (by simpa only [shared,Nat.testBit_and] using h)
+  exact ⟨q4 x,q4 y⟩
+ change p1 shared i||p1 shared j=true at pass
+ rcases Bool.or_eq_true_iff.mp pass with l | h
+ · obtain ⟨r,q,hr,hq,diff⟩:=r1 l
+   exact ⟨ne,r,q,(both r hr).1,(both r hr).2,(both q hq).1,(both q hq).2,Or.inl diff⟩
+ · obtain ⟨r,q,hr,hq,diff⟩:=r1 h
+   exact ⟨ne,r,q,(both r hr).1,(both r hr).2,(both q hq).1,(both q hq).2,Or.inr diff⟩
+def h3 (ds:List (Nat×Nat)):List Nat->List (Nat×Nat)
+ | []=>[]
+ | w :: ws=>(w,d9 ds w) :: h3 ds ws
+def q8x (a:Nat×Nat):List (Nat×Nat)->Bool
+ | []=>true
+ | b :: bs=>k1 a b&&q8x a bs
+def q2:List (Nat×Nat)->Bool
+ | []=>true
+ | a :: rest=>q8x a rest&&q2 rest
+theorem t9 {a:Nat×Nat} {bs:List (Nat×Nat)} (h:q8x a bs=true):∀ b∈bs,k1 a b=true:=by
+ induction bs with
+ | nil=>intro b hb; cases hb
+ | cons b bs ih =>
+  simp only [q8x,Bool.and_eq_true] at h;intro x hx
+  cases List.mem_cons.mp hx with
+  | inl eq=>subst eq; exact h.1
+  | inr mem=>exact ih h.2 x mem
+theorem w7 {ds:List (Nat×Nat)} {vs:List Nat} {w:Nat} (hw:w∈vs):(w,d9 ds w)∈h3 ds vs:=by
+ induction vs with
+ | nil=>cases hw
+ | cons v vs ih =>
+  cases List.mem_cons.mp hw with
+  | inl eq=>subst eq; exact List.mem_cons_self ..
+  | inr mem=>exact List.mem_cons_of_mem _ (ih mem)
+theorem cz {ds:List (Nat×Nat)} {vs:List Nat} (hord:b2 vs=true) (hp:q2 (h3 ds vs)=true):∀ i∈vs,∀ j∈vs,i < j->k1 (i,d9 ds i) (j,d9 ds j)=true:=by
+ induction vs with
+ | nil=>intro i hi; cases hi
+ | cons v vs ih =>
+  simp only [h3,q2,Bool.and_eq_true] at hp;have hlt:=d4 hord;intro i hi j hj hij
+  cases List.mem_cons.mp hi with
+  | inl ei =>
+   subst ei
+   cases List.mem_cons.mp hj with
+   | inl ej=>subst ej; omega
+   | inr mj=>exact t9 hp.1 _ (w7 mj)
+  | inr mi =>
+   cases List.mem_cons.mp hj with
+   | inl ej=>subst ej; have:=hlt i mi; omega
+   | inr mj=>exact ih (f0 hord) hp.2 i mi j mj hij
+def g7 (ws:List Nat) (mask budget:Nat):Bool :=
+ let vs:=c8 ws mask
+ b2 ws&&Nat.blt (budget+2) (ws.length+vs.length) &&
+  q2 (h3 (c7 ws) vs)
+theorem m9 {s:State} {mask:Nat} (pass:g7 s.words mask s.bin=true):¬c2 full b4 s:=by
+ simp only [g7,Bool.and_eq_true] at pass;obtain ⟨⟨ndb,highb⟩,hp⟩:=pass;let vs:=c8 s.words mask;have nd:=d0 ndb;have nvb:b2 vs=true:=g2 ndb;have nv:=d0 nvb;have high:s.bin+2 < s.words.length+vs.length:=y3 highb;have included:∀ i∈vs,i∈s.words:=g8;have covered:=cz nvb hp
+ rintro ⟨b,u,hb,hu,run⟩
+ obtain ⟨m,⟨c,small,proper⟩,fit⟩:=run.binRun.color
+ have distinct {i j:Nat} (hi:i∈vs) (hj:j∈vs) (lt:i < j):c i≠c j:=by
+  have edge:=p6 (Nat.ne_of_lt lt) (covered i hi j hj lt);exact proper _ (List.mem_toFinset.mpr (included i hi)) _ (List.mem_toFinset.mpr (included j hj)) edge
+ let color (i:vs.toFinset):Fin m:=⟨c i.val,small i.val (List.mem_toFinset.mpr (included _ (List.mem_toFinset.mp i.property)))⟩
+ have injection:Function.Injective color:=by
+  intro i j equal;apply Subtype.ext;have eq:=congrArg Fin.val equal;change c i.val=c j.val at eq
+  rcases lt_trichotomy i.val j.val with lt|e|gt
+  · exact False.elim (distinct (List.mem_toFinset.mp i.property) (List.mem_toFinset.mp j.property) lt eq)
+  · exact e
+  · exact False.elim (distinct (List.mem_toFinset.mp j.property) (List.mem_toFinset.mp i.property) gt eq.symm)
+ have n8:=Fintype.card_le_of_injective _ injection;simp only [Fintype.card_coe,Fintype.card_fin,List.toFinset_card_of_nodup nv] at n8;rw [List.toFinset_card_of_nodup nd] at fit;omega
+end b7.c4
+namespace b7
+open c3 PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
+def s1 (b u:Nat):State:=⟨h4,b,u⟩
+end b7
+namespace g6.f3
+def y5 (d out:Nat) (S:Finset Nat) (w:Nat):Prop :=
+ ∃ r q,f5 d out S w r/\f5 d out S w q/\out.testBit r=out.testBit q/\w.testBit r≠w.testBit q
+namespace z4
+open b0
+def q9 (R:Nat->Nat->Prop) (P:Nat->Prop) (S:Finset Nat) (k:Nat) :=
+ ∃ c:Nat->Nat,(∀ t∈S,c t<k)/\(∀ i∈S,∀ j∈S,R i j->c i≠c j)/\(∀ i∈S,P i->0<c i)/\0<k
+theorem h8 {R:Nat->Nat->Prop} (ir:∀ i,¬R i i) {P S k} (h:q9 R P S k) (a:Nat):q9 R P (insert a S) (k+1):=by
+ obtain ⟨c,lt,diff,positive,nonzero⟩:=h
+ refine ⟨fun i=>if i=a then k else c i,?_,?_,?_,by omega⟩
+ · intro t ht
+   by_cases e:t=a
+   · simp [e]
+   · have mem:=(Finset.mem_insert.mp ht).resolve_left e
+     simpa [e] using Nat.lt_succ_of_lt (lt t mem)
+ · intro i hi j hj hrel
+   by_cases x:i=a <;> by_cases y:j=a
+   · subst i; subst j; exact (ir a hrel).elim
+   · have mem:=(Finset.mem_insert.mp hj).resolve_left y
+     simpa [x,y] using Nat.ne_of_gt (lt j mem)
+   · have mem:=(Finset.mem_insert.mp hi).resolve_left x
+     simpa [x,y] using Nat.ne_of_lt (lt i mem)
+   · simpa [x,y] using diff i ((Finset.mem_insert.mp hi).resolve_left x)
+      j ((Finset.mem_insert.mp hj).resolve_left y) hrel
+ · intro i hi mark
+   by_cases eq:i=a
+   · simpa [eq] using nonzero
+   · simpa [eq] using positive _ ((Finset.mem_insert.mp hi).resolve_left eq) mark
+theorem m0 {R Q:Nat->Nat->Prop} {P V:Nat->Prop} {A B:Finset Nat} {k:Nat} (mu:Nat->Nat) (mapMem:∀ i∈A,mu i∈B) (mapEdge:∀ i∈A,∀ j∈A,R i j->Q (mu i) (mu j)) (forward:∀ i∈A,P i->V (mu i)) (h:q9 Q V B k):q9 R P A k:=by
+ obtain ⟨c,lt,diff,positive,nonzero⟩:=h
+ exact ⟨fun i=>c (mu i),fun i hi=>lt _ (mapMem i hi),
+  fun i hi j hj edge=>diff _ (mapMem i hi) _ (mapMem j hj) (mapEdge i hi j hj edge),
+  fun i hi hp=>positive _ (mapMem i hi) (forward i hi hp),nonzero⟩
+theorem jy {d out s S t r q} (run:Run d out s S) (dr:d.testBit r=true) (dq:d.testBit q=true) (sep:out.testBit r≠out.testBit q) (others:∀ z∈S,z≠t->z.testBit r=z.testBit q):t.testBit r≠t.testBit q:=by
+ intro equ;apply sep;apply run.agree r q (dr.trans dq.symm);intro z hz
+ by_cases e:z=t
+ · simpa [e] using equ
+ · exact others z hz e
+def bop (c a b:Bool):=if c then a&&b else a||b
+theorem d1 {d a b row} (c) (dr:d.testBit row=true):(b5 d c a b).testBit row=bop c (a.testBit row) (b.testBit row):=by
+ cases c <;> simp [b5,bop,dr,Nat.testBit_and,Nat.testBit_or]
+theorem d8 {d a row} (dr:d.testBit row=true):(b6 d a).testBit row = !(a.testBit row):=by
+ simp [b6,dr,Nat.testBit_and,Nat.testBit_xor]
+theorem v4 (c x y b:Bool) (h:bop c x b≠bop c y b):b=c/\bop c x b=x:=by
+ cases c <;> cases x <;> cases y <;> cases b <;> simp_all [bop]
+theorem r8 (c a x y:Bool) (h:bop c a x≠bop c a y):a=c/\bop c a x=x:=by
+ cases c <;> cases a <;> cases x <;> cases y <;> simp_all [bop]
+theorem j4 {tail:Finset Nat} {keep:Bool} {a z:Nat}:z∈b3 tail keep a↔z∈tail\/(keep=true/\z=a):=by
+ cases keep <;> simp [b0.b3,or_comm]
+def t4 (a:Nat) (tail:Finset Nat):=insert a tail
+def x4 (d a:Nat) (keep:Bool) (tail:Finset Nat) :=
+ insert (b6 d a) (b3 tail keep a)
+def g9 (a b:Nat) (tail:Finset Nat):=insert a (insert b tail)
+def q3 (d a b:Nat) (c ka kb:Bool) (tail:Finset Nat) :=
+ insert (b5 d c a b) (b3 (b3 tail kb b) ka a)
+theorem h7 {d a b c ka kb tail v}:v∈q3 d a b c ka kb tail↔v=b5 d c a b\/v∈tail\/(kb=true/\v=b)\/(ka=true/\v=a):=by
+ simp only [q3,Finset.mem_insert,j4,or_assoc]
+theorem j7 {d a keep tail v}:v∈x4 d a keep tail↔v=b6 d a\/v∈tail\/(keep=true/\v=a):=by
+ simp only [x4,Finset.mem_insert,j4]
+theorem r4 {d out:Nat} {S T K:Finset Nat} (mu:Nat->Nat) (inj:∀ i∈K,∀ j∈K,j5 d out S i j->mu i≠mu j) (forward:∀ i∈K,∀ p,f5 d out S i p->f5 d out T (mu i) p) (bits:∀ i∈K,∀ p q,f5 d out S i p->f5 d out S i q->i.testBit p≠i.testBit q->(mu i).testBit p≠(mu i).testBit q) {i j} (hi:i∈K) (hj:j∈K) (edge:j5 d out S i j):j5 d out T (mu i) (mu j):=by
+ have ne:=inj i hi j hj edge;obtain ⟨_,p,q,ip,jp,iq,jq,diff⟩:=edge
+ exact ⟨ne,p,q,forward i hi p ip,forward j hj p jp,forward i hi q iq,forward j hj q jq,
+  diff.imp (bits i hi p q ip iq) (bits j hj p q jp jq)⟩
+def l4 (d a i:Nat):=if i=a then b6 d a else i
+theorem n3 {d out a row i tail keep} (an:a∉tail) (gone:i=a->keep=false) (h:f5 d out (t4 a tail) i row):f5 d out (x4 d a keep tail) (l4 d a i) row:=by
+ obtain ⟨dr,q,dq,sep,same⟩:=h;refine ⟨dr,q,dq,sep,?_⟩;intro z hz ne
+ rcases j7.mp hz with gz | tz | ⟨kept,az⟩
+ · subst z
+   by_cases hit:i=a
+   · exact (ne (by simp [l4,hit])).elim
+   · have base:=same a (by simp [t4]) (Ne.symm hit)
+     simp [d8 dr,d8 dq,base]
+ · apply same z (Finset.mem_insert_of_mem tz)
+   intro e;subst z
+   by_cases hit:i=a
+   · exact an (hit▸tz)
+   · exact ne (by simp [l4,hit])
+ · subst z
+   apply same a (Finset.mem_insert_self _ _);intro h;have v:=gone h.symm;simp [kept] at v
+theorem x5 {d out a tail keep k} (an:a∉tail) (fresh:b6 d a∉t4 a tail) (pal:q9 (j5 d out (x4 d a keep tail)) (y5 d out (x4 d a keep tail)) (x4 d a keep tail) k):q9 (j5 d out (t4 a tail)) (y5 d out (t4 a tail)) (b3 tail (!keep) a) k:=by
+ let K:=b3 tail (!keep) a
+ have gone (i:Nat) (hi:i∈K):i=a->keep=false:=by
+  intro eq;subst i
+  rcases j4.mp hi with inT | ⟨dropped,_⟩
+  · exact (an inT).elim
+  · simpa using dropped
+ have old (i:Nat) (hi:i∈K):i∈t4 a tail:=by
+  rcases j4.mp hi with it | ⟨_,it⟩
+  · exact Finset.mem_insert_of_mem it
+  · exact Finset.mem_insert.mpr (Or.inl it)
+ apply m0 (l4 d a) _ _ _ pal
+ · intro i hi
+   by_cases hit:i=a
+   · simp [l4,hit,x4]
+   · have it:i∈tail:=(j4.mp hi).resolve_right (fun h=>hit h.2)
+     exact j7.mpr (by simp [l4,hit,it])
+ · intro i hi j hj edge
+   apply r4 (K:=K) (l4 d a) _ _ _ hi hj edge
+   · intro u hu v hv ev
+     have ne:=ev.1
+     by_cases ua:u=a <;> by_cases va:v=a
+     · exact (ne (ua.trans va.symm)).elim
+     · simp [l4,ua,va]
+       exact fun eq=>fresh (eq▸old v hv)
+     · simp [l4,ua,va]
+       exact fun eq=>fresh (eq.symm▸old u hu)
+     · simpa [l4,ua,va] using ne
+   · intro u hu p sp
+     exact n3 an (gone u hu) sp
+   · intro u _ p q sp sq diff
+     by_cases hit:u=a
+     · subst u
+       simpa [l4,d8 sp.1,d8 sq.1] using diff
+     · simpa [l4,hit] using diff
+ · intro i hi mark
+   obtain ⟨r,q,sp,sq,yo,diff⟩:=mark;refine ⟨r,q,n3 an (gone i hi) sp,n3 an (gone i hi) sq,yo,?_⟩
+   by_cases hit:i=a
+   · subst i
+     simpa [l4,d8 sp.1,d8 sq.1] using diff
+   · simpa [l4,hit] using diff
+def h6 (d a b:Nat) (c:Bool) (i:Nat) :=
+ if i=a\/i=b then b5 d c a b else i
+def r7 (a b:Nat) (ka kb:Bool) (tail:Finset Nat) :=
+ b3 (b3 tail (!kb) b) (!ka) a
+theorem k8 {a b ka kb tail i}:i∈r7 a b ka kb tail↔i∈tail\/(kb=false/\i=b)\/(ka=false/\i=a):=by
+ cases ka <;> cases kb <;> simp [r7,j4,or_assoc]
+theorem f9 {d out a b row i tail c ka kb s} (ab:a≠b) (an:a∉tail) (bn:b∉tail) (goneA:i=a->ka=false) (goneB:i=b->kb=false) (c9:Run d out s (q3 d a b c ka kb tail)) (h:f5 d out (g9 a b tail) i row):f5 d out (q3 d a b c ka kb tail) (h6 d a b c i) row/\(h6 d a b c i).testBit row=i.testBit row/\(i=a->b.testBit row=c)/\(i=b->a.testBit row=c):=by
+ obtain ⟨dr,q,dq,different,same⟩:=h;have others:∀ z∈q3 d a b c ka kb tail,z≠h6 d a b c i →
+  z.testBit row=z.testBit q:=by
+  intro z hz ne
+  rcases h7.mp hz with gz | zt | ⟨keep,zb⟩ | ⟨keep,za⟩
+  · subst z
+    by_cases inside:i=a\/i=b
+    · exact (ne (by simp [h6,inside])).elim
+    · have ai:a≠i:=fun e=>inside (Or.inl e.symm)
+      have bi:b≠i:=fun e=>inside (Or.inr e.symm)
+      have ea:=same a (by simp [g9]) ai
+      have eb:=same b (by simp [g9]) bi
+      simp [d1 c dr,d1 c dq,ea,eb]
+  · apply same z (Finset.mem_insert_of_mem (Finset.mem_insert_of_mem zt))
+    intro eq;subst z
+    by_cases inside:i=a\/i=b
+    · rcases inside with rfl | rfl
+      · exact an zt
+      · exact bn zt
+    · exact ne (by simp [h6,inside])
+  · subst z
+    apply same b (by simp [g9])
+    intro bi;have drop:=goneB bi.symm;simp [keep] at drop
+  · subst z
+    apply same a (by simp [g9])
+    intro ai;have drop:=goneA ai.symm;simp [keep] at drop
+ refine ⟨⟨dr,q,dq,different,others⟩,?_⟩;have change:=jy c9 dr dq different others
+ by_cases ia:i=a
+ · subst i
+   have eb:=same b (by simp [g9]) ab.symm
+   have g:bop c (a.testBit row) (b.testBit row)≠bop c (a.testBit q) (b.testBit row):=by
+    simpa [h6,d1 c dr,d1 c dq,←eb] using change
+   have fact:=v4 c _ _ _ g
+   exact ⟨by simpa [h6,d1 c dr] using fact.2,fun _=>fact.1,fun h=>(ab h).elim⟩
+ · by_cases ib:i=b
+   · subst i
+     have ea:=same a (by simp [g9]) ab
+     have g:bop c (a.testBit row) (b.testBit row)≠bop c (a.testBit row) (b.testBit q):=by
+      simpa [h6,d1 c dr,d1 c dq,←ea] using change
+     have fact:=r8 c _ _ _ g
+     exact ⟨by simpa [h6,d1 c dr] using fact.2,fun h=>(ia h).elim,fun _=>fact.1⟩
+   · exact ⟨by simp [h6,ia,ib],fun h=>(ia h).elim,fun h=>(ib h).elim⟩
+theorem v8 {d out a b c ka kb tail k s} (ab:a≠b) (an:a∉tail) (bn:b∉tail) (fresh:b5 d c a b∉g9 a b tail) (c9:Run d out s (q3 d a b c ka kb tail)) (pal:q9 (j5 d out (q3 d a b c ka kb tail)) (y5 d out (q3 d a b c ka kb tail)) (q3 d a b c ka kb tail) k):q9 (j5 d out (g9 a b tail)) (y5 d out (g9 a b tail)) (r7 a b ka kb tail) k:=by
+ let K:=r7 a b ka kb tail
+ have before (i:Nat) (hi:i∈K):i∈g9 a b tail:=by
+  rcases k8.mp hi with ti | ⟨_,eb⟩ | ⟨_,ea⟩
+  · exact Finset.mem_insert_of_mem (Finset.mem_insert_of_mem ti)
+  · simp [g9,eb]
+  · simp [g9,ea]
+ have dropA (i:Nat) (hi:i∈K):i=a->ka=false:=by
+  rintro rfl
+  rcases k8.mp hi with ti | ⟨_,eb⟩ | ⟨dropped,_⟩
+  · exact (an ti).elim
+  · exact (ab eb).elim
+  · exact dropped
+ have dropB (i:Nat) (hi:i∈K):i=b->kb=false:=by
+  rintro rfl
+  rcases k8.mp hi with ti | ⟨dropped,_⟩ | ⟨_,ea⟩
+  · exact (bn ti).elim
+  · exact dropped
+  · exact (ab ea.symm).elim
+ have other (v w:Nat) (hv:v∈K) (ne:v≠w) (vi:v=a\/v=b)
+  (wi:w=a\/w=b) {r} (sv:f5 d out (g9 a b tail) v r):w.testBit r=c:=by
+  have tr:=f9 ab an bn (dropA v hv) (dropB v hv) c9 sv
+  rcases vi with va | vb <;> rcases wi with wa | wb
+  · exact (ne (va.trans wa.symm)).elim
+  · exact wb▸tr.2.2.1 va
+  · exact wa▸tr.2.2.2 vb
+  · exact (ne (vb.trans wb.symm)).elim
+ apply m0 (h6 d a b c) _ _ _ pal
+ · intro i hi
+   by_cases inside:i=a\/i=b
+   · simp [h6,inside,q3]
+   · have ti:i∈tail:=by
+      rcases k8.mp hi with ti | ⟨_,eb⟩ | ⟨_,ea⟩
+      · exact ti
+      · exact (inside (Or.inr eb)).elim
+      · exact (inside (Or.inl ea)).elim
+     exact h7.mpr (by simp [h6,inside,ti])
+ · intro i hi j hj edge
+   apply r4 (K:=K) (h6 d a b c) _ _ _ hi hj edge
+   · intro v hv w hw oldEdge
+     by_cases vi:v=a\/v=b <;> by_cases wi:w=a\/w=b
+     · obtain ⟨ne,p,q,vp,wp,vq,wq,contr⟩:=oldEdge
+       have sv:=(other w v hw ne.symm wi vi wp).trans (other w v hw ne.symm wi vi wq).symm;have sw:=(other v w hv ne vi wi vp).trans (other v w hv ne vi wi vq).symm
+       exact (contr.elim (fun h=>h sv) (fun h=>h sw)).elim
+     · simp [h6,vi,wi]
+       exact fun eq=>fresh (eq▸before w hw)
+     · simp [h6,vi,wi]
+       exact fun eq=>fresh (eq.symm▸before v hv)
+     · simpa [h6,vi,wi] using oldEdge.1
+   · intro v hv p sp
+     exact (f9 ab an bn (dropA v hv) (dropB v hv) c9 sp).1
+   · intro v hv p q sp sq neq
+     have ep:=(f9 ab an bn (dropA v hv) (dropB v hv) c9 sp).2.1;have eq:=(f9 ab an bn (dropA v hv) (dropB v hv) c9 sq).2.1;simpa [ep,eq] using neq
+ · intro i hi mark
+   obtain ⟨r,q,sp,sq,yo,diff⟩:=mark;have vp:=f9 ab an bn (dropA i hi) (dropB i hi) c9 sp;have vq:=f9 ab an bn (dropA i hi) (dropB i hi) c9 sq
+   exact ⟨r,q,vp.1,vq.1,yo,by simpa [vp.2.1,vq.2.1] using diff⟩
+theorem n4 (d out:Nat) (S:Finset Nat):∀ i,¬j5 d out S i i :=
+ fun _ h=>h.1 rfl
+theorem dm {d out b S} (h:l3 d out b S):∃ k,q9 (j5 d out S) (y5 d out S) S k/\k+S.card<=b+2:=by
+ induction h with
+ | done =>
+  refine ⟨1,⟨fun _=>0,by simp,?_,?_,by decide⟩,by simp⟩
+  · intro i hi j hj e
+    have eq:=(Finset.mem_singleton.mp hi).trans (Finset.mem_singleton.mp hj).symm;exact (e.1 eq).elim
+  · intro i hi mark
+    have eq:=Finset.mem_singleton.mp hi;obtain ⟨r,q,_,_,same,different⟩:=mark;exact False.elim (different (eq▸same))
+ | @unary b tail a keep an fresh _ _ ih =>
+  obtain ⟨k,pal,lb⟩:=ih;have hcore:=x5 (d:=d) (a:=a) (keep:=keep) an fresh pal
+  have nt:b6 d a∉tail:=fun hi=>fresh (Finset.mem_insert_of_mem hi)
+  have na:b6 d a≠a:=fun e=>fresh (by rw [e]; exact Finset.mem_insert_self _ _)
+  cases keep
+  · refine ⟨k,?_,?_⟩
+    · simpa [t4,b0.b3] using hcore
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,nt] at lb ⊢
+      omega
+  · refine ⟨k+1,?_,?_⟩
+    · have ext:=h8 (n4 _ _ _) hcore a
+      simpa [t4,b0.b3] using ext
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,nt,na] at lb ⊢
+      omega
+ | @binary n tail a b c ka kb ab an bn fresh _ c9 ih =>
+  obtain ⟨k,pal,lb⟩:=ih;obtain ⟨s,run⟩:=c9.oldRun;have hcore:=v8 (d:=d) (a:=a) (b:=b) (ka:=ka) (kb:=kb) ab an bn fresh run pal
+  have nt:b5 d c a b∉tail:=fun h=>fresh (Finset.mem_insert_of_mem (Finset.mem_insert_of_mem h))
+  have ha:b5 d c a b≠a:=fun e=>fresh (by rw [e]; exact Finset.mem_insert_self _ _)
+  have hb:b5 d c a b≠b:=fun e=>fresh (by rw [e]; simp)
+  cases ka <;> cases kb
+  · refine ⟨k,?_,?_⟩
+    · simpa [g9,r7,b0.b3] using hcore
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,bn,ab,nt] at lb ⊢
+      omega
+  · refine ⟨k+1,?_,?_⟩
+    · have ext:=h8 (n4 _ _ _) hcore b
+      simpa [g9,r7,b0.b3,Finset.insert_comm] using ext
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,bn,ab,nt,hb] at lb ⊢
+      omega
+  · refine ⟨k+1,?_,?_⟩
+    · have ext:=h8 (n4 _ _ _) hcore a
+      simpa [g9,r7,b0.b3] using ext
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,bn,ab,nt,ha] at lb ⊢
+      omega
+  · refine ⟨k+2,?_,?_⟩
+    · have ext:=h8 (n4 _ _ _) (h8 (n4 _ _ _) hcore b) a
+      simpa [g9,r7,b0.b3] using ext
+    · simp [b0.b3,Finset.card_insert_of_notMem,an,bn,ab,nt,ha,hb] at lb ⊢
+      omega
+end z4
+theorem l3.markedColor {d out b S} (run:l3 d out b S):∃ (m:Nat) (c:Nat->Nat),(∀ t∈S,c t<m)/\(∀ i∈S,∀ j∈S,j5 d out S i j->c i≠c j)/\(∀ i∈S,y5 d out S i->0<c i)/\m+S.card<=b+2:=by
+ obtain ⟨m,⟨c,fit,apart,pos,_⟩,cost⟩:=z4.dm run;exact ⟨m,c,fit,apart,pos,cost⟩
+end g6.f3
+namespace b7.c4
+open c3 g6.f3
+def j2 (m:Nat) (pos:Bool) :=
+ if pos then m&&&b4 else m^^^(m&&&b4)
+theorem y6 {m i:Nat} {pos:Bool} (high:(j2 m pos).testBit i=true):m.testBit i=true/\b4.testBit i=pos:=by
+ cases pos <;> cases a:m.testBit i <;> cases b:b4.testBit i <;>
+  simp_all [j2,Nat.testBit_and,Nat.testBit_xor]
+def q0 (w m:Nat) :=
+ p1 (j2 m true) w||p1 (j2 m false) w
+theorem bc {ws:List Nat} {w:Nat} (hit:q0 w (d9 (c7 ws) w)=true):∃ r q,f5 full b4 ws.toFinset w r/\f5 full b4 ws.toFinset w q/\b4.testBit r=b4.testBit q/\w.testBit r≠w.testBit q:=by
+ have take (p:Bool) (pass:p1 (j2 (d9 (c7 ws) w) p) w=true) :
+  ∃ r q,f5 full b4 ws.toFinset w r/\f5 full b4 ws.toFinset w q /\
+   b4.testBit r=b4.testBit q/\w.testBit r≠w.testBit q:=by
+  obtain ⟨r,q,hr,hq,diff⟩:=r1 pass;have a:=y6 hr;have b:=y6 hq;exact ⟨r,q,q4 a.1,q4 b.1,a.2.trans b.2.symm,diff⟩
+ exact (Bool.or_eq_true_iff.mp hit).elim (take true) (take false)
+def g3:List (Nat×Nat)->Bool
+ | []=>true
+ | a :: rest=>q0 a.1 a.2&&q8x a rest&&g3 rest
+theorem t3 {ds:List (Nat×Nat)} {vs:List Nat} (hord:b2 vs=true) (hp:g3 (h3 ds vs)=true):(∀ i∈vs,q0 i (d9 ds i)=true)/\(∀ i∈vs,∀ j∈vs,i < j->k1 (i,d9 ds i) (j,d9 ds j)=true):=by
+ induction vs with
+ | nil=>exact ⟨(fun _ hi=>nomatch hi),(fun _ hi=>nomatch hi)⟩
+ | cons v vs ih =>
+  simp only [h3,g3,Bool.and_eq_true] at hp;have hlt:=d4 hord;have hsub:=ih (f0 hord) hp.2;refine ⟨?_,?_⟩
+  · intro i hi
+    cases List.mem_cons.mp hi with
+    | inl ei=>subst ei; exact hp.1.1
+    | inr mi=>exact hsub.1 i mi
+  · intro i hi j hj hij
     cases List.mem_cons.mp hi with
     | inl ei =>
-      subst ei
-      cases List.mem_cons.mp hj with
-      | inl ej => subst ej; omega
-      | inr mj => exact allEdge_sound hp.1 _ (mem_sensList mj)
+     subst ei
+     cases List.mem_cons.mp hj with
+     | inl ej=>subst ej; omega
+     | inr mj=>exact t9 hp.1.2 _ (w7 mj)
     | inr mi =>
-      cases List.mem_cons.mp hj with
-      | inl ej => subst ej; have := hlt i mi; omega
-      | inr mj => exact ih (isStrictAsc_tail hord) hp.2 i mi j mj hij
-def matrixCliqueM (ws : List Nat) (mask budget : Nat) : Bool :=
-  let vs := maskWords ws mask
-  isStrictAsc ws && Nat.blt (budget+2) (ws.length+vs.length) &&
-    allPairs (sensList (difTable ws) vs)
-theorem matrixCliqueM_sound {s : State} {mask : Nat}
-    (pass : matrixCliqueM s.words mask s.bin = true) : ¬Possible full target s := by
-  simp only [matrixCliqueM,Bool.and_eq_true] at pass
-  obtain ⟨⟨ndb,highb⟩,hp⟩ := pass
-  let vs := maskWords s.words mask
-  have nd := isStrictAsc_nodup ndb
-  have nvb : isStrictAsc vs = true := maskWords_strictAsc ndb
-  have nv := isStrictAsc_nodup nvb
-  have high : s.bin + 2 < s.words.length + vs.length := blt_lt highb
-  have included : ∀ i ∈ vs, i ∈ s.words := maskWords_sub
-  have covered := allPairs_sens nvb hp
-  rintro ⟨b,u,hb,hu,run⟩
-  obtain ⟨m,⟨c,small,proper⟩,fit⟩ := run.binRun.color
-  have distinct {i j : Nat} (hi : i ∈ vs) (hj : j ∈ vs) (lt : i < j) : c i ≠ c j := by
-    have edge := matrixEdge_sound (Nat.ne_of_lt lt) (covered i hi j hj lt)
-    exact proper _ (List.mem_toFinset.mpr (included i hi)) _ (List.mem_toFinset.mpr (included j hj)) edge
-  let color (i : vs.toFinset) : Fin m := ⟨c i.val,small i.val (List.mem_toFinset.mpr (included _ (List.mem_toFinset.mp i.property)))⟩
-  have injection : Function.Injective color := by
-    intro i j equal
-    apply Subtype.ext
-    have eq := congrArg Fin.val equal
-    change c i.val = c j.val at eq
-    rcases lt_trichotomy i.val j.val with lt|e|gt
-    · exact False.elim (distinct (List.mem_toFinset.mp i.property) (List.mem_toFinset.mp j.property) lt eq)
-    · exact e
-    · exact False.elim (distinct (List.mem_toFinset.mp j.property) (List.mem_toFinset.mp i.property) gt eq.symm)
-  have count := Fintype.card_le_of_injective _ injection
-  simp only [Fintype.card_coe,Fintype.card_fin,List.toFinset_card_of_nodup nv] at count
-  rw [List.toFinset_card_of_nodup nd] at fit
-  omega
-end MorningSuffix.Matrix
-namespace MorningSuffix
-open SixInputPrefix PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
-def rootState (b u : Nat) : State := ⟨roots,b,u⟩
-end MorningSuffix
-namespace Petersen1887.LiveSensitivity
-def Binate (d out : Nat) (S : Finset Nat) (w : Nat) : Prop :=
-  ∃ r q, Sense d out S w r ∧ Sense d out S w q ∧ out.testBit r = out.testBit q ∧ w.testBit r ≠ w.testBit q
-namespace MarkedProof
-open CircuitNormalization
-def MColor (R : Nat → Nat → Prop) (P : Nat → Prop) (S : Finset Nat) (k : Nat) :=
-  ∃ c : Nat → Nat, (∀ t∈S, c t<k) ∧ (∀ i∈S, ∀ j∈S, R i j → c i≠c j) ∧ (∀ i∈S, P i → 0<c i) ∧ 0<k
-private theorem addColor {R : Nat → Nat → Prop} (ir : ∀ i, ¬R i i)
-    {P S k} (h : MColor R P S k) (a : Nat) : MColor R P (insert a S) (k+1) := by
-  obtain ⟨c,lt,diff,positive,nonzero⟩ := h
-  refine ⟨fun i => if i = a then k else c i, ?_, ?_, ?_, by omega⟩
-  · intro t ht
-    by_cases e : t = a
-    · simp [e]
-    · have mem := (Finset.mem_insert.mp ht).resolve_left e
-      simpa [e] using Nat.lt_succ_of_lt (lt t mem)
-  · intro i hi j hj hrel
-    by_cases x : i = a <;> by_cases y : j = a
-    · subst i; subst j; exact (ir a hrel).elim
-    · have mem := (Finset.mem_insert.mp hj).resolve_left y
-      simpa [x,y] using Nat.ne_of_gt (lt j mem)
-    · have mem := (Finset.mem_insert.mp hi).resolve_left x
-      simpa [x,y] using Nat.ne_of_lt (lt i mem)
-    · simpa [x,y] using diff i ((Finset.mem_insert.mp hi).resolve_left x)
-        j ((Finset.mem_insert.mp hj).resolve_left y) hrel
-  · intro i hi mark
-    by_cases eq : i=a
-    · simpa [eq] using nonzero
-    · simpa [eq] using positive _ ((Finset.mem_insert.mp hi).resolve_left eq) mark
-private theorem pullPalette {R Q : Nat → Nat → Prop} {P V : Nat → Prop} {A B : Finset Nat} {k : Nat}
-    (mu : Nat → Nat) (mapMem : ∀ i ∈ A, mu i ∈ B)
-    (mapEdge : ∀ i ∈ A, ∀ j ∈ A, R i j → Q (mu i) (mu j))
-    (forward : ∀ i∈A, P i → V (mu i)) (h : MColor Q V B k) : MColor R P A k := by
-  obtain ⟨c,lt,diff,positive,nonzero⟩ := h
-  exact ⟨fun i => c (mu i), fun i hi => lt _ (mapMem i hi),
-    fun i hi j hj edge => diff _ (mapMem i hi) _ (mapMem j hj) (mapEdge i hi j hj edge),
-    fun i hi hp => positive _ (mapMem i hi) (forward i hi hp),nonzero⟩
-private theorem vary {d out s S t r q} (run : Run d out s S)
-    (dr : d.testBit r = true) (dq : d.testBit q = true) (sep : out.testBit r ≠ out.testBit q)
-    (others : ∀ z ∈ S, z ≠ t → z.testBit r = z.testBit q) : t.testBit r ≠ t.testBit q := by
-  intro equ
-  apply sep
-  apply run.agree r q (dr.trans dq.symm)
-  intro z hz
-  by_cases e : z = t
-  · simpa [e] using equ
-  · exact others z hz e
-private def bop (c a b : Bool) := if c then a && b else a || b
-private theorem binary_bit {d a b row} (c) (dr : d.testBit row = true) :
-    (gateOut d c a b).testBit row = bop c (a.testBit row) (b.testBit row) := by
-  cases c <;> simp [gateOut,bop,dr,Nat.testBit_and,Nat.testBit_or]
-private theorem inverter_bit {d a row} (dr : d.testBit row = true) :
-    (inverter d a).testBit row = !(a.testBit row) := by
-  simp [inverter,dr,Nat.testBit_and,Nat.testBit_xor]
-private theorem changeLeft (c x y b : Bool) (h : bop c x b ≠ bop c y b) :
-    b = c ∧ bop c x b = x := by
-  cases c <;> cases x <;> cases y <;> cases b <;> simp_all [bop]
-private theorem changeRight (c a x y : Bool) (h : bop c a x ≠ bop c a y) :
-    a = c ∧ bop c a x = x := by
-  cases c <;> cases a <;> cases x <;> cases y <;> simp_all [bop]
-private theorem opt_mem {tail : Finset Nat} {keep : Bool} {a z : Nat} :
-    z ∈ optional tail keep a ↔ z ∈ tail ∨ (keep = true ∧ z = a) := by
-  cases keep <;> simp [CircuitNormalization.optional, or_comm]
-private def Uold (a : Nat) (tail : Finset Nat) := insert a tail
-private def Ukid (d a : Nat) (keep : Bool) (tail : Finset Nat) :=
-  insert (inverter d a) (optional tail keep a)
-private def Bold (a b : Nat) (tail : Finset Nat) := insert a (insert b tail)
-private def Bkid (d a b : Nat) (c ka kb : Bool) (tail : Finset Nat) :=
-  insert (gateOut d c a b) (optional (optional tail kb b) ka a)
-private theorem binary_members {d a b c ka kb tail v} :
-    v ∈ Bkid d a b c ka kb tail ↔
-    v = gateOut d c a b ∨ v ∈ tail ∨ (kb = true ∧ v = b) ∨ (ka = true ∧ v = a) := by
-  simp only [Bkid,Finset.mem_insert,opt_mem,or_assoc]
-private theorem unary_members {d a keep tail v} :
-    v ∈ Ukid d a keep tail ↔ v = inverter d a ∨ v ∈ tail ∨ (keep = true ∧ v = a) := by
-  simp only [Ukid,Finset.mem_insert,opt_mem]
-private theorem mapClash {d out : Nat} {S T K : Finset Nat} (mu : Nat → Nat)
-    (inj : ∀ i ∈ K, ∀ j ∈ K, Clash d out S i j → mu i ≠ mu j)
-    (forward : ∀ i ∈ K, ∀ p, Sense d out S i p → Sense d out T (mu i) p)
-    (bits : ∀ i ∈ K, ∀ p q, Sense d out S i p → Sense d out S i q →
-      i.testBit p ≠ i.testBit q → (mu i).testBit p ≠ (mu i).testBit q)
-    {i j} (hi : i ∈ K) (hj : j ∈ K) (edge : Clash d out S i j) :
-    Clash d out T (mu i) (mu j) := by
-  have ne := inj i hi j hj edge
-  obtain ⟨_,p,q,ip,jp,iq,jq,diff⟩ := edge
-  exact ⟨ne,p,q,forward i hi p ip,forward j hj p jp,forward i hi q iq,forward j hj q jq,
-    diff.imp (bits i hi p q ip iq) (bits j hj p q jp jq)⟩
-private def umap (d a i : Nat) := if i = a then inverter d a else i
-private theorem unarySense {d out a row i tail keep} (an : a ∉ tail)
-    (gone : i = a → keep = false) (h : Sense d out (Uold a tail) i row) :
-    Sense d out (Ukid d a keep tail) (umap d a i) row := by
-  obtain ⟨dr,q,dq,sep,same⟩ := h
-  refine ⟨dr,q,dq,sep,?_⟩
-  intro z hz ne
-  rcases unary_members.mp hz with gz | tz | ⟨kept,az⟩
-  · subst z
-    by_cases hit : i = a
-    · exact (ne (by simp [umap,hit])).elim
-    · have base := same a (by simp [Uold]) (Ne.symm hit)
-      simp [inverter_bit dr,inverter_bit dq,base]
-  · apply same z (Finset.mem_insert_of_mem tz)
-    intro e
-    subst z
-    by_cases hit : i = a
-    · exact an (hit ▸ tz)
-    · exact ne (by simp [umap,hit])
-  · subst z
-    apply same a (Finset.mem_insert_self _ _)
-    intro h
-    have v := gone h.symm
-    simp [kept] at v
-private theorem unaryCore {d out a tail keep k} (an : a ∉ tail)
-    (fresh : inverter d a ∉ Uold a tail)
-    (pal : MColor (Clash d out (Ukid d a keep tail)) (Binate d out (Ukid d a keep tail)) (Ukid d a keep tail) k) :
-    MColor (Clash d out (Uold a tail)) (Binate d out (Uold a tail)) (optional tail (!keep) a) k := by
-  let K := optional tail (!keep) a
-  have gone (i : Nat) (hi : i ∈ K) : i = a → keep = false := by
-    intro eq
-    subst i
-    rcases opt_mem.mp hi with inT | ⟨dropped,_⟩
-    · exact (an inT).elim
-    · simpa using dropped
-  have old (i : Nat) (hi : i ∈ K) : i ∈ Uold a tail := by
-    rcases opt_mem.mp hi with it | ⟨_,it⟩
-    · exact Finset.mem_insert_of_mem it
-    · exact Finset.mem_insert.mpr (Or.inl it)
-  apply pullPalette (umap d a) _ _ _ pal
-  · intro i hi
-    by_cases hit : i = a
-    · simp [umap,hit,Ukid]
-    · have it : i ∈ tail := (opt_mem.mp hi).resolve_right (fun h => hit h.2)
-      exact unary_members.mpr (by simp [umap,hit,it])
-  · intro i hi j hj edge
-    apply mapClash (K:=K) (umap d a) _ _ _ hi hj edge
-    · intro u hu v hv ev
-      have ne := ev.1
-      by_cases ua : u = a <;> by_cases va : v = a
-      · exact (ne (ua.trans va.symm)).elim
-      · simp [umap,ua,va]
-        exact fun eq => fresh (eq ▸ old v hv)
-      · simp [umap,ua,va]
-        exact fun eq => fresh (eq.symm ▸ old u hu)
-      · simpa [umap,ua,va] using ne
-    · intro u hu p sp
-      exact unarySense an (gone u hu) sp
-    · intro u _ p q sp sq diff
-      by_cases hit : u = a
-      · subst u
-        simpa [umap,inverter_bit sp.1,inverter_bit sq.1] using diff
-      · simpa [umap,hit] using diff
-  · intro i hi mark
-    obtain ⟨r,q,sp,sq,yo,diff⟩ := mark
-    refine ⟨r,q,unarySense an (gone i hi) sp,unarySense an (gone i hi) sq,yo,?_⟩
-    by_cases hit : i=a
-    · subst i
-      simpa [umap,inverter_bit sp.1,inverter_bit sq.1] using diff
-    · simpa [umap,hit] using diff
-private def bmap (d a b : Nat) (c : Bool) (i : Nat) :=
-  if i = a ∨ i = b then gateOut d c a b else i
-private def core (a b : Nat) (ka kb : Bool) (tail : Finset Nat) :=
-  optional (optional tail (!kb) b) (!ka) a
-private theorem core_mem {a b ka kb tail i} :
-    i ∈ core a b ka kb tail ↔ i ∈ tail ∨ (kb = false ∧ i = b) ∨ (ka = false ∧ i = a) := by
-  cases ka <;> cases kb <;> simp [core,opt_mem,or_assoc]
-private theorem binaryLift {d out a b row i tail c ka kb s} (ab : a ≠ b)
-    (an : a ∉ tail) (bn : b ∉ tail) (goneA : i = a → ka = false) (goneB : i = b → kb = false)
-    (child : Run d out s (Bkid d a b c ka kb tail)) (h : Sense d out (Bold a b tail) i row) :
-    Sense d out (Bkid d a b c ka kb tail) (bmap d a b c i) row ∧
-      (bmap d a b c i).testBit row = i.testBit row ∧
-      (i = a → b.testBit row = c) ∧ (i = b → a.testBit row = c) := by
-  obtain ⟨dr,q,dq,different,same⟩ := h
-  have others : ∀ z ∈ Bkid d a b c ka kb tail, z ≠ bmap d a b c i →
-      z.testBit row = z.testBit q := by
-    intro z hz ne
-    rcases binary_members.mp hz with gz | zt | ⟨keep,zb⟩ | ⟨keep,za⟩
-    · subst z
-      by_cases inside : i = a ∨ i = b
-      · exact (ne (by simp [bmap,inside])).elim
-      · have ai : a ≠ i := fun e => inside (Or.inl e.symm)
-        have bi : b ≠ i := fun e => inside (Or.inr e.symm)
-        have ea := same a (by simp [Bold]) ai
-        have eb := same b (by simp [Bold]) bi
-        simp [binary_bit c dr,binary_bit c dq,ea,eb]
-    · apply same z (Finset.mem_insert_of_mem (Finset.mem_insert_of_mem zt))
-      intro eq
-      subst z
-      by_cases inside : i = a ∨ i = b
-      · rcases inside with rfl | rfl
-        · exact an zt
-        · exact bn zt
-      · exact ne (by simp [bmap,inside])
-    · subst z
-      apply same b (by simp [Bold])
-      intro bi
-      have drop := goneB bi.symm
-      simp [keep] at drop
-    · subst z
-      apply same a (by simp [Bold])
-      intro ai
-      have drop := goneA ai.symm
-      simp [keep] at drop
-  refine ⟨⟨dr,q,dq,different,others⟩,?_⟩
-  have change := vary child dr dq different others
-  by_cases ia : i = a
-  · subst i
-    have eb := same b (by simp [Bold]) ab.symm
-    have g : bop c (a.testBit row) (b.testBit row) ≠ bop c (a.testBit q) (b.testBit row) := by
-      simpa [bmap,binary_bit c dr,binary_bit c dq,←eb] using change
-    have fact := changeLeft c _ _ _ g
-    exact ⟨by simpa [bmap,binary_bit c dr] using fact.2, fun _ => fact.1, fun h => (ab h).elim⟩
-  · by_cases ib : i = b
-    · subst i
-      have ea := same a (by simp [Bold]) ab
-      have g : bop c (a.testBit row) (b.testBit row) ≠ bop c (a.testBit row) (b.testBit q) := by
-        simpa [bmap,binary_bit c dr,binary_bit c dq,←ea] using change
-      have fact := changeRight c _ _ _ g
-      exact ⟨by simpa [bmap,binary_bit c dr] using fact.2, fun h => (ia h).elim, fun _ => fact.1⟩
-    · exact ⟨by simp [bmap,ia,ib], fun h => (ia h).elim, fun h => (ib h).elim⟩
-private theorem binaryCore {d out a b c ka kb tail k s} (ab : a ≠ b)
-    (an : a ∉ tail) (bn : b ∉ tail) (fresh : gateOut d c a b ∉ Bold a b tail)
-    (child : Run d out s (Bkid d a b c ka kb tail))
-    (pal : MColor (Clash d out (Bkid d a b c ka kb tail)) (Binate d out (Bkid d a b c ka kb tail)) (Bkid d a b c ka kb tail) k) :
-    MColor (Clash d out (Bold a b tail)) (Binate d out (Bold a b tail)) (core a b ka kb tail) k := by
-  let K := core a b ka kb tail
-  have before (i : Nat) (hi : i ∈ K) : i ∈ Bold a b tail := by
-    rcases core_mem.mp hi with ti | ⟨_,eb⟩ | ⟨_,ea⟩
-    · exact Finset.mem_insert_of_mem (Finset.mem_insert_of_mem ti)
-    · simp [Bold,eb]
-    · simp [Bold,ea]
-  have dropA (i : Nat) (hi : i ∈ K) : i = a → ka = false := by
-    rintro rfl
-    rcases core_mem.mp hi with ti | ⟨_,eb⟩ | ⟨dropped,_⟩
-    · exact (an ti).elim
-    · exact (ab eb).elim
-    · exact dropped
-  have dropB (i : Nat) (hi : i ∈ K) : i = b → kb = false := by
-    rintro rfl
-    rcases core_mem.mp hi with ti | ⟨dropped,_⟩ | ⟨_,ea⟩
-    · exact (bn ti).elim
-    · exact dropped
-    · exact (ab ea.symm).elim
-  have other (v w : Nat) (hv : v ∈ K) (ne : v ≠ w) (vi : v = a ∨ v = b)
-      (wi : w = a ∨ w = b) {r} (sv : Sense d out (Bold a b tail) v r) : w.testBit r = c := by
-    have tr := binaryLift ab an bn (dropA v hv) (dropB v hv) child sv
-    rcases vi with va | vb <;> rcases wi with wa | wb
-    · exact (ne (va.trans wa.symm)).elim
-    · exact wb ▸ tr.2.2.1 va
-    · exact wa ▸ tr.2.2.2 vb
-    · exact (ne (vb.trans wb.symm)).elim
-  apply pullPalette (bmap d a b c) _ _ _ pal
-  · intro i hi
-    by_cases inside : i = a ∨ i = b
-    · simp [bmap,inside,Bkid]
-    · have ti : i ∈ tail := by
-        rcases core_mem.mp hi with ti | ⟨_,eb⟩ | ⟨_,ea⟩
-        · exact ti
-        · exact (inside (Or.inr eb)).elim
-        · exact (inside (Or.inl ea)).elim
-      exact binary_members.mpr (by simp [bmap,inside,ti])
-  · intro i hi j hj edge
-    apply mapClash (K:=K) (bmap d a b c) _ _ _ hi hj edge
-    · intro v hv w hw oldEdge
-      by_cases vi : v = a ∨ v = b <;> by_cases wi : w = a ∨ w = b
-      · obtain ⟨ne,p,q,vp,wp,vq,wq,contr⟩ := oldEdge
-        have sv := (other w v hw ne.symm wi vi wp).trans (other w v hw ne.symm wi vi wq).symm
-        have sw := (other v w hv ne vi wi vp).trans (other v w hv ne vi wi vq).symm
-        exact (contr.elim (fun h => h sv) (fun h => h sw)).elim
-      · simp [bmap,vi,wi]
-        exact fun eq => fresh (eq ▸ before w hw)
-      · simp [bmap,vi,wi]
-        exact fun eq => fresh (eq.symm ▸ before v hv)
-      · simpa [bmap,vi,wi] using oldEdge.1
-    · intro v hv p sp
-      exact (binaryLift ab an bn (dropA v hv) (dropB v hv) child sp).1
-    · intro v hv p q sp sq neq
-      have ep := (binaryLift ab an bn (dropA v hv) (dropB v hv) child sp).2.1
-      have eq := (binaryLift ab an bn (dropA v hv) (dropB v hv) child sq).2.1
-      simpa [ep,eq] using neq
-  · intro i hi mark
-    obtain ⟨r,q,sp,sq,yo,diff⟩ := mark
-    have vp := binaryLift ab an bn (dropA i hi) (dropB i hi) child sp
-    have vq := binaryLift ab an bn (dropA i hi) (dropB i hi) child sq
-    exact ⟨r,q,vp.1,vq.1,yo,by simpa [vp.2.1,vq.2.1] using diff⟩
-private theorem noLoop (d out : Nat) (S : Finset Nat) : ∀ i, ¬Clash d out S i i :=
-  fun _ h => h.1 rfl
-theorem result {d out b S} (h : BinRun d out b S) :
-    ∃ k, MColor (Clash d out S) (Binate d out S) S k ∧ k + S.card ≤ b + 2 := by
-  induction h with
-  | done =>
-    refine ⟨1,⟨fun _=>0,by simp,?_,?_,by decide⟩,by simp⟩
-    · intro i hi j hj e
-      have eq := (Finset.mem_singleton.mp hi).trans (Finset.mem_singleton.mp hj).symm
-      exact (e.1 eq).elim
-    · intro i hi mark
-      have eq := Finset.mem_singleton.mp hi
-      obtain ⟨r,q,_,_,same,different⟩ := mark
-      exact False.elim (different (eq ▸ same))
-  | @unary b tail a keep an fresh _ _ ih =>
-    obtain ⟨k,pal,lb⟩ := ih
-    have hcore := unaryCore (d:=d) (a:=a) (keep:=keep) an fresh pal
-    have nt : inverter d a ∉ tail := fun hi => fresh (Finset.mem_insert_of_mem hi)
-    have na : inverter d a ≠ a := fun e => fresh (by rw [e]; exact Finset.mem_insert_self _ _)
-    cases keep
-    · refine ⟨k,?_,?_⟩
-      · simpa [Uold,CircuitNormalization.optional] using hcore
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,nt] at lb ⊢
-        omega
-    · refine ⟨k+1,?_,?_⟩
-      · have ext := addColor (noLoop _ _ _) hcore a
-        simpa [Uold,CircuitNormalization.optional] using ext
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,nt,na] at lb ⊢
-        omega
-  | @binary n tail a b c ka kb ab an bn fresh _ child ih =>
-    obtain ⟨k,pal,lb⟩ := ih
-    obtain ⟨s,run⟩ := child.oldRun
-    have hcore := binaryCore (d:=d) (a:=a) (b:=b) (ka:=ka) (kb:=kb) ab an bn fresh run pal
-    have nt : gateOut d c a b ∉ tail := fun h => fresh (Finset.mem_insert_of_mem (Finset.mem_insert_of_mem h))
-    have ha : gateOut d c a b ≠ a := fun e => fresh (by rw [e]; exact Finset.mem_insert_self _ _)
-    have hb : gateOut d c a b ≠ b := fun e => fresh (by rw [e]; simp)
-    cases ka <;> cases kb
-    · refine ⟨k,?_,?_⟩
-      · simpa [Bold,core,CircuitNormalization.optional] using hcore
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,bn,ab,nt] at lb ⊢
-        omega
-    · refine ⟨k+1,?_,?_⟩
-      · have ext := addColor (noLoop _ _ _) hcore b
-        simpa [Bold,core,CircuitNormalization.optional,Finset.insert_comm] using ext
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,bn,ab,nt,hb] at lb ⊢
-        omega
-    · refine ⟨k+1,?_,?_⟩
-      · have ext := addColor (noLoop _ _ _) hcore a
-        simpa [Bold,core,CircuitNormalization.optional] using ext
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,bn,ab,nt,ha] at lb ⊢
-        omega
-    · refine ⟨k+2,?_,?_⟩
-      · have ext := addColor (noLoop _ _ _) (addColor (noLoop _ _ _) hcore b) a
-        simpa [Bold,core,CircuitNormalization.optional] using ext
-      · simp [CircuitNormalization.optional,Finset.card_insert_of_notMem,an,bn,ab,nt,ha,hb] at lb ⊢
-        omega
-end MarkedProof
-theorem BinRun.markedColor {d out b S} (run : BinRun d out b S) :
-    ∃ (m : Nat) (c : Nat → Nat), (∀ t∈S,c t<m) ∧
-      (∀ i∈S,∀ j∈S,Clash d out S i j → c i≠c j) ∧
-      (∀ i∈S, Binate d out S i → 0<c i) ∧ m+S.card≤b+2 := by
-  obtain ⟨m,⟨c,fit,apart,pos,_⟩,cost⟩ := MarkedProof.result run
-  exact ⟨m,c,fit,apart,pos,cost⟩
-end Petersen1887.LiveSensitivity
-namespace MorningSuffix.Matrix
-open SixInputPrefix Petersen1887.LiveSensitivity
-def polarityPart (m : Nat) (pos : Bool) :=
-  if pos then m &&& target else m ^^^ (m &&& target)
-private theorem polarityBit {m i : Nat} {pos : Bool} (high : (polarityPart m pos).testBit i=true) :
-    m.testBit i=true ∧ target.testBit i=pos := by
-  cases pos <;> cases a : m.testBit i <;> cases b : target.testBit i <;>
-    simp_all [polarityPart,Nat.testBit_and,Nat.testBit_xor]
-def bothSigns (w m : Nat) :=
-  varies (polarityPart m true) w || varies (polarityPart m false) w
-theorem bothSigns_sound {ws : List Nat} {w : Nat}
-    (hit : bothSigns w (sensitive (difTable ws) w)=true) :
-    ∃ r q, Sense full target ws.toFinset w r ∧ Sense full target ws.toFinset w q ∧
-      target.testBit r=target.testBit q ∧ w.testBit r ≠ w.testBit q := by
-  have take (p : Bool) (pass : varies (polarityPart (sensitive (difTable ws) w) p) w = true) :
-      ∃ r q, Sense full target ws.toFinset w r ∧ Sense full target ws.toFinset w q ∧
-        target.testBit r=target.testBit q ∧ w.testBit r ≠ w.testBit q := by
-    obtain ⟨r,q,hr,hq,diff⟩ := varies_pair pass
-    have a:=polarityBit hr
-    have b:=polarityBit hq
-    exact ⟨r,q,sens_sound a.1,sens_sound b.1,a.2.trans b.2.symm,diff⟩
-  exact (Bool.or_eq_true_iff.mp hit).elim (take true) (take false)
-def allBinatePairs : List (Nat × Nat) → Bool
-  | [] => true
-  | a :: rest => bothSigns a.1 a.2 && allEdge a rest && allBinatePairs rest
-private theorem allBinatePairs_sens {ds : List (Nat × Nat)} {vs : List Nat}
-    (hord : isStrictAsc vs = true) (hp : allBinatePairs (sensList ds vs) = true) :
-    (∀ i ∈ vs, bothSigns i (sensitive ds i) = true) ∧
-    (∀ i ∈ vs, ∀ j ∈ vs, i < j → sensorEdge (i, sensitive ds i) (j, sensitive ds j) = true) := by
-  induction vs with
-  | nil => exact ⟨(fun _ hi => nomatch hi), (fun _ hi => nomatch hi)⟩
-  | cons v vs ih =>
-    simp only [sensList, allBinatePairs, Bool.and_eq_true] at hp
-    have hlt := isStrictAsc_lt_all hord
-    have hsub := ih (isStrictAsc_tail hord) hp.2
-    refine ⟨?_, ?_⟩
-    · intro i hi
-      cases List.mem_cons.mp hi with
-      | inl ei => subst ei; exact hp.1.1
-      | inr mi => exact hsub.1 i mi
-    · intro i hi j hj hij
-      cases List.mem_cons.mp hi with
-      | inl ei =>
-        subst ei
-        cases List.mem_cons.mp hj with
-        | inl ej => subst ej; omega
-        | inr mj => exact allEdge_sound hp.1.2 _ (mem_sensList mj)
-      | inr mi =>
-        cases List.mem_cons.mp hj with
-        | inl ej => subst ej; have := hlt i mi; omega
-        | inr mj => exact hsub.2 i mi j mj hij
-def binateCliqueM (ws : List Nat) (mask budget : Nat) : Bool :=
-  let vs := maskWords ws mask
-  (!vs.isEmpty) && isStrictAsc ws && Nat.blt (budget+1) (ws.length+vs.length) &&
-    allBinatePairs (sensList (difTable ws) vs)
-theorem binateCliqueM_false {s : State} {mask b m : Nat} {c : Nat → Nat}
-    (bfit : b≤s.bin)
-    (small : ∀ i∈s.words.toFinset, c i < m)
-    (proper : ∀ i∈s.words.toFinset, ∀ j∈s.words.toFinset, Clash full target s.words.toFinset i j → c i ≠ c j)
-    (marked : ∀ i∈s.words.toFinset, (∃ r q, Sense full target s.words.toFinset i r ∧
-       Sense full target s.words.toFinset i q ∧ target.testBit r=target.testBit q ∧ i.testBit r ≠ i.testBit q) → 0<c i)
-    (fit : m+s.words.toFinset.card≤b+2) (pass : binateCliqueM s.words mask s.bin=true) : False := by
-  simp only [binateCliqueM,Bool.and_eq_true] at pass
-  obtain ⟨⟨⟨neB,ndb⟩,highb⟩,hp⟩ := pass
-  let vs := maskWords s.words mask
-  have notEmpty := not_isEmpty_ne_nil neB
-  have nd := isStrictAsc_nodup ndb
-  have nvb : isStrictAsc vs = true := maskWords_strictAsc ndb
-  have nv := isStrictAsc_nodup nvb
-  have high : s.bin + 1 < s.words.length + vs.length := blt_lt highb
-  have included : ∀ i ∈ vs, i ∈ s.words := maskWords_sub
-  obtain ⟨hboth,hcov⟩ := allBinatePairs_sens nvb hp
-  have used (i : Nat) (hi : i∈vs) : 0<c i :=
-    marked _ (List.mem_toFinset.mpr (included _ hi)) (bothSigns_sound (hboth i hi))
-  have distinct {i j : Nat} (hi : i∈vs) (hj : j∈vs) (lt : i<j) : c i ≠ c j := by
-    have edge := matrixEdge_sound (Nat.ne_of_lt lt) (hcov i hi j hj lt)
-    exact proper _ (List.mem_toFinset.mpr (included i hi)) _ (List.mem_toFinset.mpr (included j hj)) edge
-  let color (v : vs.toFinset) : Fin (m-1) := ⟨c v.val - 1,by
-    have h:=List.mem_toFinset.mp v.property
-    have p:=used _ h
-    have q:=small _ (List.mem_toFinset.mpr (included _ h))
-    omega⟩
-  have injection : Function.Injective color := by
-    intro v w equal
-    apply Subtype.ext
-    have eq := congrArg Fin.val equal
-    change c v.val - 1 = c w.val - 1 at eq
-    have hv := List.mem_toFinset.mp v.property
-    have hw := List.mem_toFinset.mp w.property
-    have pv:=used _ hv
-    have pw:=used _ hw
-    rcases lt_trichotomy v.val w.val with l|e|r
-    · exact False.elim (distinct hv hw l (by omega))
-    · exact e
-    · exact False.elim (distinct hw hv r (by omega))
-  have count := Fintype.card_le_of_injective _ injection
-  simp only [Fintype.card_coe,Fintype.card_fin,List.toFinset_card_of_nodup nv] at count
-  rw [List.toFinset_card_of_nodup nd] at fit
-  obtain ⟨w,hw⟩ := List.exists_mem_of_ne_nil vs notEmpty
-  have positive := small w (List.mem_toFinset.mpr (included _ hw))
-  omega
-theorem binateCliqueM_sound {s : State} {mask : Nat} (pass : binateCliqueM s.words mask s.bin=true) : ¬Possible full target s := by
-  rintro ⟨b,u,fit,_,run⟩
-  obtain ⟨m,c,small,apart,pos,total⟩ := run.binRun.markedColor
-  exact binateCliqueM_false fit small apart pos total pass
-end MorningSuffix.Matrix
-namespace MorningSuffix
-open SixInputPrefix PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
-theorem rootLimits {b u : Nat} (run : TwoRun full target b u roots.toFinset) : 9 ≤ b ∧ 2 ≤ u := by
-  constructor
-  · by_contra! small
-    have cert : Matrix.matrixCliqueM (rootState 8 u).words 47 (rootState 8 u).bin = true := by
-      change Matrix.matrixCliqueM roots 47 8 = true
-      decide +kernel
-    exact Matrix.matrixCliqueM_sound cert ⟨b,u,by change b ≤ 8; omega,by rfl,run⟩
-  · have bound := checked_chain_bound (r := 32) (xs := [40, 42, 58]) run (by decide +kernel)
-    have two : successiveDrops target 32 [40, 42, 58] = 2 := by decide +kernel
-    rw [two] at bound
-    by_contra! small
-    have cases : u = 0 ∨ u = 1 := by omega
-    rcases cases with zero|one <;> simp_all
-
-theorem counts {s : Nat} (ok : HasCircuitSize 6 (fun x : Fin 6 → Bool => target.testBit (tableIndex x)) s) :
-    ∃ b u, b + u ≤ s ∧ 9 ≤ b ∧ 2 ≤ u ∧ TwoRun full target b u roots.toFinset := by
-  obtain ⟨C,fan,size,eval⟩ := ok
-  have sampleTarget : ∀ r : Fin 64, target.testBit (tableIndex (fun i : Fin 6 => r.val.testBit i.val)) = target.testBit r.val := by decide
-  have rep (i : Fin 64) : C.eval (sample i) = target.testBit i.val :=
-    (eval _).trans (sampleTarget i)
-  obtain ⟨b,u,total,run⟩ := initial fan rep
-  obtain ⟨binMin,notMin⟩ := rootLimits run
-  exact ⟨b,u,total.trans size,binMin,notMin,run⟩
-end MorningSuffix
-namespace MorningSuffix.Fused
-open SixInputPrefix
-open CircuitNormalization
-def mask (mode : Bool) (w : Nat) := failureMask mode (Matrix.rows w) (Matrix.cols w)
-def bank (mode : Bool) (ws : List Nat) := ws.map (fun w => (w,mask mode w))
-def rest (ds : List (Nat × Nat)) (a b : Nat) := ds.filter (fun p => p.1 != a && p.1 != b)
-def combine (ds : List (Nat × Nat)) := ds.foldr (fun p r => p.2 ||| r) 0
-def reserve (pred : Bool) (x : Nat) := if pred then x else 0
-def count (n : Nat) (a b : Nat) (ka kb : Bool) := n+1+(ka && (a != b || kb)).toNat+(kb && a != b).toNat
-theorem possibleCard {s : State} (pos : Possible full target s) : s.words.toFinset.card ≤ s.bin+1 := by
-  obtain ⟨b,u,fit,_,run⟩ := pos
-  obtain ⟨m,⟨c,bounds,_⟩,total⟩ := run.binRun.color
-  by_cases em : s.words.toFinset = ∅
-  · simp [em]
-  · obtain ⟨w,hw⟩ := Finset.nonempty_iff_ne_empty.mpr em
-    have h := bounds w hw
-    omega
-theorem restWords (mode : Bool) (ws : List Nat) (a b : Nat) :
-    (rest (bank mode ws) a b).map Prod.fst = ws.filter (fun w => w != a && w != b) := by
-  induction ws with
-  | nil => simp [rest,bank]
-  | cons w ws ih =>
-    by_cases hit : w != a && w != b
-    · simpa [bank,rest,hit] using congrArg (List.cons w) ih
-    · simpa [bank,rest,hit] using ih
-theorem childSize {ws : List Nat} {z a b : Nat} (nd : ws.Nodup)
-    (ha : a∈ws) (hb : b∈ws) (fresh : z∉ws) (ka kb : Bool) (mode : Bool) :
-    (child ws z a b ka kb).toFinset.card =
-      count (rest (bank mode ws) a b).length a b ka kb := by
-  let tail := ws.filter (fun v => v != a && v != b)
-  let S := tail.toFinset
-  have lengthEq : (rest (bank mode ws) a b).length = tail.length := by
-    simpa [tail] using congrArg List.length (restWords mode ws a b)
-  rw [lengthEq]
-  have seteq : (child ws z a b ka kb).toFinset =
-      insert z (CircuitNormalization.optional (CircuitNormalization.optional S (kb && a != b) b) (ka && (a != b || kb)) a) := by
-    ext i
-    by_cases ea : i=a <;> by_cases eb : i=b <;> cases ka <;> cases kb <;>
-      by_cases eq : a=b <;> simp_all [List.mem_toFinset,memChild,CircuitNormalization.optional,S,tail]
-  rw [seteq]
-  have na : a∉S := by simp [S,tail]
-  have nb : b∉S := by simp [S,tail]
-  have nz : z∉S := by simp [S,tail,fresh]
-  have nza : z≠a := by rintro rfl;exact fresh ha
-  have nzb : z≠b := by rintro rfl;exact fresh hb
-  have card : S.card = tail.length := List.toFinset_card_of_nodup (nd.filter _)
-  by_cases eq : a=b
-  · subst b
-    cases ka <;> cases kb <;> simp_all [CircuitNormalization.optional,count,Finset.card_insert_of_notMem]
-  · have neB : (a != b) = true := bne_iff_ne.mpr eq
-    simp only [count,neB]
-    cases ka <;> cases kb <;> simp_all [CircuitNormalization.optional,Finset.card_insert_of_notMem] <;> omega
-private theorem inCombine {x : Nat × Nat} {ds : List (Nat × Nat)} {j : Nat} (mem : x∈ds)
-    (high : x.2.testBit j = true) : (combine ds).testBit j = true := by
-  induction ds with
-  | nil => simp at mem
-  | cons q ds ih =>
-    rcases List.mem_cons.mp mem with same|tail
-    · subst q; simp [combine,Nat.testBit_or,high]
-    · simp only [combine,List.foldr_cons,Nat.testBit_or,Bool.or_eq_true]
-      exact Or.inr (ih tail)
-def flagsMask (base zmask amask bmask : Nat) (ka kb : Bool) :=
-  base ||| zmask ||| reserve ka amask ||| reserve kb bmask
-private theorem ifCovered {ws : List Nat} {z a b j : Nat} {ka kb mode : Bool}
-    {v : Nat} (mem : v∈child ws z a b ka kb) (high : (mask mode v).testBit j=true) :
-    (flagsMask (combine (rest (bank mode ws) a b)) (mask mode z) (mask mode a) (mask mode b) ka kb).testBit j=true := by
-  simp only [flagsMask,Nat.testBit_or,Bool.or_eq_true]
-  rcases (memChild.mp mem) with hz | ⟨hw,sa,sb⟩
-  · exact Or.inl (Or.inl (Or.inr (hz ▸ high)))
-  · by_cases ea : v=a
-    · have k := sa.resolve_left (not_not.mpr ea)
-      exact Or.inl (Or.inr (by simpa [reserve,k,←ea] using high))
-    by_cases eb : v=b
-    · have k := sb.resolve_left (not_not.mpr eb)
-      exact Or.inr (by simpa [reserve,k,←eb] using high)
-    have hm : (v,mask mode v) ∈ rest (bank mode ws) a b := by
-      apply List.mem_filter.mpr
-      exact ⟨List.mem_map.mpr ⟨v,hw,rfl⟩,by simp [ea,eb]⟩
-    exact Or.inl (Or.inl (Or.inl (inCombine hm high)))
-private theorem maskCut {ws : List Nat} {z a b maskAll : Nat} {ka kb mode : Bool}
-    (cover : ∀ (v j : Nat), v∈child ws z a b ka kb → (mask mode v).testBit j=true → maskAll.testBit j=true)
-    (cut : (Matrix.sparseTarget &&& maskAll)  !=  Matrix.sparseTarget) :
-    Matrix.cuts mode (child ws z a b ka kb)=true := by
-  apply bne_iff_ne.mpr
-  intro bad
-  apply bne_iff_ne.mp cut
-  apply Nat.eq_of_testBit_eq
-  intro j
-  rw [Nat.testBit_and]
-  by_cases yes : Matrix.sparseTarget.testBit j=true
-  · have eq := congrArg (fun n:Nat=>n.testBit j) bad
-    simp only [Nat.testBit_and,yes,Bool.true_and] at eq
-    have locate {xs : List Nat} (ok : (Matrix.bad mode xs).testBit j=true) :
-        ∃ v∈xs,(mask mode v).testBit j=true := by
-      induction xs with
-      | nil => simp [Matrix.bad] at ok
-      | cons v vs ih =>
-        rw [Matrix.bad,Nat.testBit_or,Bool.or_eq_true] at ok
-        rcases ok with first|t
-        · exact ⟨v,by simp,first⟩
-        · obtain ⟨u,hu,ok⟩ := ih t;exact ⟨u,List.mem_cons_of_mem _ hu,ok⟩
-    obtain ⟨v,hv,on⟩ := locate eq
-    simp [yes,cover v j hv on]
-  · cases bx : Matrix.sparseTarget.testBit j <;> simp_all
-def bothFlags : List (Bool × Bool) := keepFlags.flatMap (fun a => keepFlags.map (fun b => (a,b)))
-def oneFlags : List (Bool × Bool) := keepFlags.map (fun k => (k,k))
-def flags (ws : List Nat) (bin inv : Nat) (ds : List (Nat × Nat)) (a b : Nat × Nat) (z : Nat)
-    (pairs : List (Bool × Bool)) : List State :=
-  let tail := rest ds a.1 b.1
-  let base := combine tail
-  let zm := mask (inv==0) z
-  let nd := isStrictAsc ws
-  pairs.filterMap fun k =>
-    if nd && Nat.blt (bin+1) (count tail.length a.1 b.1 k.1 k.2) then none
-    else if (Matrix.sparseTarget &&& flagsMask base zm a.2 b.2 k.1 k.2) != Matrix.sparseTarget then none
-    else some ⟨child ws z a.1 b.1 k.1 k.2,bin,inv⟩
-private theorem emit {ws : List Nat} {bin inv a b z : Nat} {ka kb : Bool} {ps : List (Bool × Bool)}
-    (mem : (ka,kb)∈ps) (ha : a∈ws) (hb : b∈ws) (fresh : z∉ws)
-    (pos : Possible full target ⟨child ws z a b ka kb,bin,inv⟩) :
-    (⟨child ws z a b ka kb,bin,inv⟩ : State) ∈ flags ws bin inv (bank (inv==0) ws)
-      (a,mask (inv==0) a) (b,mask (inv==0) b) z ps := by
-  apply List.mem_filterMap.mpr
-  refine ⟨(ka,kb),mem,?_⟩
-  simp only [flags]
+     cases List.mem_cons.mp hj with
+     | inl ej=>subst ej; have:=hlt i mi; omega
+     | inr mj=>exact hsub.2 i mi j mj hij
+def j9 (ws:List Nat) (mask budget:Nat):Bool :=
+ let vs:=c8 ws mask
+ (!vs.isEmpty)&&b2 ws&&Nat.blt (budget+1) (ws.length+vs.length) &&
+  g3 (h3 (c7 ws) vs)
+theorem t1 {s:State} {mask b m:Nat} {c:Nat->Nat} (bfit:b<=s.bin) (small:∀ i∈s.words.toFinset,c i < m) (proper:∀ i∈s.words.toFinset,∀ j∈s.words.toFinset,j5 full b4 s.words.toFinset i j->c i≠c j) (marked:∀ i∈s.words.toFinset,(∃ r q,f5 full b4 s.words.toFinset i r/\f5 full b4 s.words.toFinset i q/\b4.testBit r=b4.testBit q/\i.testBit r≠i.testBit q)->0<c i) (fit:m+s.words.toFinset.card<=b+2) (pass:j9 s.words mask s.bin=true):False:=by
+ simp only [j9,Bool.and_eq_true] at pass;obtain ⟨⟨⟨neB,ndb⟩,highb⟩,hp⟩:=pass;let vs:=c8 s.words mask;have notEmpty:=v1 neB;have nd:=d0 ndb;have nvb:b2 vs=true:=g2 ndb;have nv:=d0 nvb;have high:s.bin+1 < s.words.length+vs.length:=y3 highb;have included:∀ i∈vs,i∈s.words:=g8;obtain ⟨hboth,hcov⟩:=t3 nvb hp
+ have used (i:Nat) (hi:i∈vs):0<c i :=
+  marked _ (List.mem_toFinset.mpr (included _ hi)) (bc (hboth i hi))
+ have distinct {i j:Nat} (hi:i∈vs) (hj:j∈vs) (lt:i<j):c i≠c j:=by
+  have edge:=p6 (Nat.ne_of_lt lt) (hcov i hi j hj lt);exact proper _ (List.mem_toFinset.mpr (included i hi)) _ (List.mem_toFinset.mpr (included j hj)) edge
+ let color (v:vs.toFinset):Fin (m-1):=⟨c v.val - 1,by
+  have h:=List.mem_toFinset.mp v.property;have p:=used _ h;have q:=small _ (List.mem_toFinset.mpr (included _ h))
+  omega⟩
+ have injection:Function.Injective color:=by
+  intro v w equal;apply Subtype.ext;have eq:=congrArg Fin.val equal;change c v.val - 1=c w.val - 1 at eq;have hv:=List.mem_toFinset.mp v.property;have hw:=List.mem_toFinset.mp w.property;have pv:=used _ hv;have pw:=used _ hw
+  rcases lt_trichotomy v.val w.val with l|e|r
+  · exact False.elim (distinct hv hw l (by omega))
+  · exact e
+  · exact False.elim (distinct hw hv r (by omega))
+ have n8:=Fintype.card_le_of_injective _ injection;simp only [Fintype.card_coe,Fintype.card_fin,List.toFinset_card_of_nodup nv] at n8;rw [List.toFinset_card_of_nodup nd] at fit;obtain ⟨w,hw⟩:=List.exists_mem_of_ne_nil vs notEmpty;have positive:=small w (List.mem_toFinset.mpr (included _ hw));omega
+theorem t0 {s:State} {mask:Nat} (pass:j9 s.words mask s.bin=true):¬c2 full b4 s:=by
+ rintro ⟨b,u,fit,_,run⟩
+ obtain ⟨m,c,small,apart,pos,total⟩:=run.binRun.markedColor;exact t1 fit small apart pos total pass
+def jw (w:Nat):Nat:=Nat.mul w4 (Nat.land w full)
+def jx (w:Nat):Nat:=Nat.mul (Nat.land (Nat.mul q7 (Nat.land w full)) w4) full
+theorem kj (w:Nat):jw w=rows w:=rfl
+theorem km (w:Nat):jx w=cols w:=rfl
+def s0 (scope w:Nat):Bool :=
+ let yes:=Nat.land scope w
+ match Nat.beq yes 0 with
+ | true=>false
+ | false=>match Nat.beq yes scope with | true=>false | false=>true
+theorem bg (scope w:Nat):s0 scope w=p1 scope w:=by
+ have h0:(Nat.land scope w != 0) = !Nat.beq (Nat.land scope w) 0:=rfl;have hs:(Nat.land scope w != scope) = !Nat.beq (Nat.land scope w) scope:=rfl;simp only [s0,p1]
+ change (match Nat.beq (Nat.land scope w) 0 with | true=>false | false=>match Nat.beq (Nat.land scope w) scope with | true=>false | false=>true)=((Nat.land scope w != 0)&&(Nat.land scope w != scope))
+ rw [h0,hs]
+ cases Nat.beq (Nat.land scope w) 0 <;> cases Nat.beq (Nat.land scope w) scope <;> rfl
+def r2 (a b:Nat×Nat):Bool :=
+ let shared:=Nat.land a.2 b.2
+ s0 shared a.1||s0 shared b.1
+theorem bj (a b:Nat×Nat):r2 a b=k1 a b:=by
+ simp only [r2,k1,bg]; rfl
+def p4 (m:Nat) (pos:Bool):Nat :=
+ match pos with | true=>Nat.land m b4 | false=>Nat.xor m (Nat.land m b4)
+theorem x6 (m:Nat) (pos:Bool):p4 m pos=j2 m pos:=by
+ cases pos <;> rfl
+def v6 (w m:Nat):Bool :=
+ s0 (p4 m true) w||s0 (p4 m false) w
+theorem cx (w m:Nat):v6 w m=q0 w m:=by
+ simp only [v6,q0,bg,x6]
+def r9 (a:Nat×Nat):List (Nat×Nat)->Bool
+ | []=>true
+ | b :: bs=>r2 a b&&r9 a bs
+theorem z3 (a:Nat×Nat) (bs:List (Nat×Nat)):r9 a bs=q8x a bs:=by
+ induction bs with
+ | nil=>rfl
+ | cons b bs ih=>simp only [r9,q8x,bj,ih]
+def s4:List (Nat×Nat)->Bool
+ | []=>true
+ | a :: rest=>r9 a rest&&s4 rest
+theorem fg (xs:List (Nat×Nat)):s4 xs=q2 xs:=by
+ induction xs with
+ | nil=>rfl
+ | cons a rest ih=>simp only [s4,q2,z3,ih]
+def k0:List (Nat×Nat)->Bool
+ | []=>true
+ | a :: rest=>v6 a.1 a.2&&r9 a rest&&k0 rest
+theorem w1 (xs:List (Nat×Nat)):k0 xs=g3 xs:=by
+ induction xs with
+ | nil=>rfl
+ | cons a rest ih=>simp only [k0,g3,cx,z3,ih]
+def v3 (x:Nat):Nat :=
+ let a:=Nat.lor x (Nat.shiftRight x 66);let b:=Nat.lor a (Nat.shiftRight a 132);let c:=Nat.lor b (Nat.shiftRight b 264);let d:=Nat.lor c (Nat.shiftRight c 528);let e:=Nat.lor d (Nat.shiftRight d 1056)
+ Nat.lor e (Nat.shiftRight e 2112)
+theorem cw (x:Nat):v3 x=p9 66 6 x:=rfl
+theorem cb (a b:Nat):a|||b=b|||a :=
+ Nat.eq_of_testBit_eq fun i=>by simp [Nat.testBit_or,Bool.or_comm]
+theorem p7 (a b c:Nat):(a|||b)|||c=a|||(b|||c) :=
+ Nat.eq_of_testBit_eq fun i=>by simp [Nat.testBit_or,Bool.or_assoc]
+theorem t7 (a b c:Nat):a|||(b|||c)=b|||(a|||c):=by
+ rw [← p7,cb a b,p7]
+def m7:List (Nat×Nat)->Nat
+ | []=>0
+ | p :: ps=>p.2|||m7 ps
+theorem m5 {i:Nat} {ds:List (Nat×Nat)} (h:∀ p∈ds,p.1≠i):d6 i ds=m7 ds:=by
+ induction ds with
+ | nil=>rfl
+ | cons p ps ih =>
+  have hne:(p.1==i)=false:=beq_false_of_ne (h p (List.mem_cons_self ..));simp only [d6,m7,hne,Bool.false_eq_true,ite_false]
+  rw [ih (fun q hq=>h q (List.mem_cons_of_mem _ hq))]
+def g5 (ds:List (Nat×Nat)):Prop:=∀ p∈ds,p.2=rows p.1^^^cols p.1
+theorem cg (ws:List Nat):g5 (c7 ws):=by
+ induction ws with
+ | nil=>intro p hp; cases hp
+ | cons w ws ih =>
+  intro p hp
+  cases List.mem_cons.mp hp with
+  | inl e=>subst e; rfl
+  | inr m=>exact ih p m
+def bh (w:Nat):List (Nat×Nat)->List (Nat×Nat)
+ | []=>[]
+ | p :: ps=>match Nat.blt p.1 w with | true=>bh w ps | false=>p :: ps
+theorem dj (w:Nat) {ps:List (Nat×Nat)} (h:g5 ps):g5 (bh w ps):=by
+ induction ps with
+ | nil=>exact h
+ | cons p ps ih =>
+  simp only [bh]
   split
-  next denied =>
-    obtain ⟨nd,large⟩ := Bool.and_eq_true_iff.mp denied
-    have card := possibleCard pos
-    change (child ws z a b ka kb).toFinset.card ≤ bin+1 at card
-    rw [childSize (isStrictAsc_nodup nd) ha hb fresh ka kb (inv==0)] at card
-    have greater := blt_lt large
-    omega
-  next good =>
-    split
-    next cut =>
-      apply False.elim
-      exact Matrix.cutsSound (s:=⟨child ws z a b ka kb,bin,inv⟩) (maskCut (fun _ _ m h => ifCovered m h) cut) pos
-    next => rfl
-def children (s : State) : List State :=
-  (if s.inv=0 then [] else
-    let u:=s.inv-1
-    let ds:=bank (u==0) s.words
-    ds.flatMap fun a =>
-      let z:=inverter full a.1
-      if allowed full s.words z then flags s.words s.bin u ds a a z oneFlags else []) ++
-  (if s.bin=0 then [] else
-    let ds:=bank (s.inv==0) s.words
-    ds.flatMap fun a => ds.flatMap fun b =>
-      if b.1<a.1 then keepFlags.flatMap (fun op =>
-        let z:=gateOut full op a.1 b.1
-        if allowed full s.words z then flags s.words (s.bin-1) s.inv ds a b z bothFlags else []) else [])
-private theorem fresh_allowed {ws : List Nat} {z : Nat} (h : allowed full ws z=true) : z∉ws := by
-  have := (Bool.and_eq_true_iff.mp h).2
-  simpa [List.contains_iff_mem] using this
-private theorem bank_mem {ws : List Nat} (mode : Bool) {a : Nat} (ha : a∈ws) : (a,mask mode a)∈bank mode ws :=
-  List.mem_map.mpr ⟨a,ha,rfl⟩
-theorem retain {s t : State} (member : t∈SixInputPrefix.children full s) (pos : Possible full target t) :
-    t∈children s := by
-  rcases List.mem_append.mp member with un|bi
-  · apply List.mem_append_left
-    by_cases zero : s.inv=0
-    · simpa [zero] using un
-    simp only [zero,ite_false] at un ⊢
-    obtain ⟨l,hl,rfl⟩ := List.mem_map.mp un
-    obtain ⟨a,ha,h⟩ := List.mem_flatMap.mp hl
-    apply List.mem_flatMap.mpr
-    refine ⟨(a,mask ((s.inv-1)==0) a),bank_mem _ ha,?_⟩
-    by_cases al : allowed full s.words (inverter full a)=true
-    · simp only [al,ite_true] at h ⊢
-      obtain ⟨k,hk,rfl⟩ := List.mem_map.mp h
-      exact emit (List.mem_map.mpr ⟨k,hk,rfl⟩) ha ha (fresh_allowed al) pos
-    · simp [al] at h
-  · apply List.mem_append_right
-    by_cases zero : s.bin=0
-    · simpa [zero] using bi
-    simp only [zero,ite_false] at bi ⊢
-    obtain ⟨l,hl,rfl⟩ := List.mem_map.mp bi
-    obtain ⟨a,ha,h⟩ := List.mem_flatMap.mp hl
-    obtain ⟨b,hb,h⟩ := List.mem_flatMap.mp h
-    apply List.mem_flatMap.mpr
-    refine ⟨(a,mask (s.inv==0) a),bank_mem _ ha,List.mem_flatMap.mpr ⟨(b,mask (s.inv==0) b),bank_mem _ hb,?_⟩⟩
-    by_cases ord : b<a
-    · simp only [ord,ite_true] at h ⊢
-      obtain ⟨op,hop,h⟩ := List.mem_flatMap.mp h
-      apply List.mem_flatMap.mpr
-      refine ⟨op,hop,?_⟩
-      by_cases al : allowed full s.words (gateOut full op a b)=true
-      · simp only [al,ite_true] at h ⊢
-        obtain ⟨ka,hka,h⟩ := List.mem_flatMap.mp h
-        obtain ⟨kb,hkb,rfl⟩ := List.mem_map.mp h
-        exact emit (List.mem_flatMap.mpr ⟨ka,hka,List.mem_map.mpr ⟨kb,hkb,rfl⟩⟩) ha hb (fresh_allowed al) pos
-      · simp [al] at h
-    · simp [ord] at h
-theorem complete {s : State} (pos : Possible full target s) :
-    doneAt target s=true ∨ ∃ t∈children s, Possible full target t := by
-  rcases completeStep pos with done|⟨t,h,p⟩
-  · exact Or.inl done
-  · exact Or.inr ⟨t,retain h p,p⟩
-end MorningSuffix.Fused
-namespace SixInputCompact
-open SixInputPrefix MorningSuffix Petersen1887.LiveSensitivity
-def p : List Nat → Nat := List.foldl (fun acc w => (acc <<< 64) ||| w) 0
-structure Codebook where
-  lengths : List Nat
-  symbols : Array Nat
-def extractRows : Nat → Nat → List Nat
-  | 0, _ => []
-  | k+1, v => (v &&& 63) :: extractRows k (v >>> 6)
-def packedHint (s : State) (code : Nat) : Bool :=
-  let tag := code &&& 3
-  if tag == 1 then
-    Matrix.matrixCliqueM s.words (code >>> 2) s.bin
-  else if tag == 3 then
-    Matrix.binateCliqueM s.words (code >>> 2) s.bin
-  else
-    let rs := extractRows (2*(2^s.inv)) (code >>> 2)
-    chainB full s.words (rs.headD 0) rs.tail && Nat.ble (2^s.inv) (successiveDrops target (rs.headD 0) rs.tail)
-theorem packedHint_sound {s : State} {code : Nat} (pass : packedHint s code = true) : ¬Possible full target s := by
-  unfold packedHint at pass
-  dsimp only at pass
-  split at pass
-  · exact Matrix.matrixCliqueM_sound pass
-  · split at pass
-    · exact Matrix.binateCliqueM_sound pass
-    · rintro ⟨b,u,_,ufit,run⟩
-      obtain ⟨chain,high⟩ := Bool.and_eq_true_iff.mp pass
-      have lo := ble_le high
-      have hi := checked_chain_bound run chain
-      have le : 2^u ≤ 2^s.inv := Nat.pow_le_pow_right (by decide) ufit
-      omega
-def eqListNat : List Nat → List Nat → Bool
-  | [], [] => true
-  | a :: as, b :: bs => a == b && eqListNat as bs
-  | _, _ => false
-theorem eqListNat_eq {xs ys : List Nat} (h : eqListNat xs ys = true) : xs = ys := by
-  induction xs generalizing ys with
-  | nil => cases ys with | nil => rfl | cons _ _ => simp [eqListNat] at h
-  | cons a as ih =>
-    cases ys with
-    | nil => simp [eqListNat] at h
-    | cons b bs =>
-      simp only [eqListNat, Bool.and_eq_true, beq_iff_eq] at h
-      rw [h.1, ih h.2]
-def eqOptState (o : Option State) (t : State) : Bool :=
-  match o with
-  | none => false
-  | some s => s.bin == t.bin && s.inv == t.inv && eqListNat s.words t.words
-theorem eqOptState_eq {o : Option State} {t : State} (h : eqOptState o t = true) : o = some t := by
-  cases o with
-  | none => simp [eqOptState] at h
-  | some s =>
-    simp only [eqOptState, Bool.and_eq_true, beq_iff_eq] at h
-    have hw := eqListNat_eq h.2
-    cases s; cases t; simp_all
-def edgesAux (syms : Array Nat) (next : Nat → Option State) (split ebits emask : Nat) : List State → Nat → Option Nat
-  | [], s => some s
-  | t :: ts, s =>
-    if (s &&& 1) == 0 then
-      if packedHint t (syms.getD ((s >>> 1) &&& 3) 0) then edgesAux syms next split ebits emask ts (s >>> 3) else none
-    else if (s &&& 2) == 0 then
-      if packedHint t (syms.getD (4 + ((s >>> 2) &&& 15)) 0) then edgesAux syms next split ebits emask ts (s >>> 6) else none
-    else if (s &&& 4) == 0 then
-      if packedHint t (syms.getD (20 + ((s >>> 3) &&& 63)) 0) then edgesAux syms next split ebits emask ts (s >>> 9) else none
-    else
-      let r := s >>> 3
-      let code := r &&& emask
-      let tail := r >>> ebits
-      if Nat.blt code split then
-        if eqOptState (next code) t then edgesAux syms next split ebits emask ts tail else none
-      else if packedHint t (syms.getD (84 + (code - split)) 0) then edgesAux syms next split ebits emask ts tail else none
-theorem edgesAux_sound {syms next split ebits emask ts s rest} (later : ∀ i t, next i = some t → ¬Possible full target t)
-    (ok : edgesAux syms next split ebits emask ts s = some rest) : ∀ t ∈ ts, ¬Possible full target t := by
-  induction ts generalizing s with
-  | nil => simp
-  | cons t ts ih =>
-    simp only [edgesAux] at ok
-    split at ok
+  · exact ih (fun q hq=>h q (List.mem_cons_of_mem _ hq))
+  · exact h
+def b8:List (Nat×Nat)->List Nat->Nat->Nat×List (Nat×Nat)
+ | _,[],_=>(0,[])
+ | pds,w :: ws,m =>
+  match bh w pds with
+  | (pw,pd) :: ps =>
+   match Nat.beq pw w with
+   | true =>
+    let r:=b8 ps ws (Nat.shiftRight m 1)
+    match Nat.beq (Nat.land m 1) 1 with | true=>(r.1,(w,pd) :: r.2) | false=>(Nat.lor r.1 pd,r.2)
+   | false =>
+    let d:=Nat.xor (rows w) (cols w);let r:=b8 ((pw,pd) :: ps) ws (Nat.shiftRight m 1)
+    match Nat.beq (Nat.land m 1) 1 with | true=>(r.1,(w,d) :: r.2) | false=>(Nat.lor r.1 d,r.2)
+  | [] =>
+   let d:=Nat.xor (rows w) (cols w);let r:=b8 [] ws (Nat.shiftRight m 1)
+   match Nat.beq (Nat.land m 1) 1 with | true=>(r.1,(w,d) :: r.2) | false=>(Nat.lor r.1 d,r.2)
+theorem s7 {pds:List (Nat×Nat)} (hp:g5 pds) (w:Nat) (ws:List Nat) (m:Nat):∃ pds',g5 pds'/\b8 pds (w :: ws) m=let r:=b8 pds' ws (Nat.shiftRight m 1)
+ let d:=rows w^^^cols w
+ match Nat.beq (Nat.land m 1) 1 with | true=>(r.1,(w,d) :: r.2) | false=>(Nat.lor r.1 d,r.2):=by
+ have hsv:=dj w hp
+ cases hsk:bh w pds with
+ | nil=>exact ⟨[],(fun _ h=>nomatch h),by simp [b8,hsk]⟩
+ | cons p ps =>
+  rcases p with ⟨pw,pd⟩
+  cases heq:Nat.beq pw w with
+  | true =>
+   have hpw:pw=w:=Nat.eq_of_beq_eq_true heq
+   have hpd:pd=rows w^^^cols w:=by
+    rw [← hpw]; exact hsv (pw,pd) (hsk▸List.mem_cons_self ..)
+   exact ⟨ps,(fun q hq=>hsv q (hsk▸List.mem_cons_of_mem _ hq)),by simp [b8,hsk,heq,hpd]⟩
+  | false =>
+   exact ⟨(pw,pd) :: ps,(hsk▸hsv),by simp [b8,hsk,heq]⟩
+theorem bw (ws:List Nat):c8 ws 0=[]:=by
+ cases ws <;> rfl
+theorem m8 {ws:List Nat} (hnd:ws.Nodup):∀ {pds:List (Nat×Nat)} (_hp:g5 pds) (m:Nat),let r:=b8 pds ws m
+ r.2.map Prod.fst=c8 ws m /\
+ r.1|||m7 r.2=m7 (c7 ws) /\
+ ∀ i∈c8 ws m,r.1|||d6 i r.2=d6 i (c7 ws):=by
+ induction ws with
+ | nil =>
+  intro pds _ m
+  exact ⟨rfl,by simp [b8,m7,c7],fun _ hi=>nomatch hi⟩
+ | cons w ws ih =>
+  intro pds hp m;obtain ⟨hw_ni,hnd_ws⟩:=List.nodup_cons.mp hnd;obtain ⟨pds',hp',hstep⟩:=s7 hp w ws m;obtain ⟨ih_map,ih_or,ih_ex⟩:=ih hnd_ws hp' (Nat.shiftRight m 1);let r':=b8 pds' ws (Nat.shiftRight m 1);let d:=rows w^^^cols w;rw [hstep]
+  change
+   let r:=match Nat.beq (Nat.land m 1) 1 with | true=>(r'.1,(w,d) :: r'.2) | false=>(Nat.lor r'.1 d,r'.2)
+   r.2.map Prod.fst=c8 (w :: ws) m /\
+   r.1|||m7 r.2=m7 (c7 (w :: ws)) /\
+   ∀ i∈c8 (w :: ws) m,r.1|||d6 i r.2=d6 i (c7 (w :: ws))
+  cases hbit:Nat.beq (Nat.land m 1) 1 with
+  | true =>
+   have hm0:Nat.beq m 0=false:=by
+    cases hm:Nat.beq m 0 with
+    | false=>rfl
+    | true=>have h0:m=0:=Nat.eq_of_beq_eq_true hm; subst h0; simp at hbit
+   simp only [c8,hm0,hbit,List.map_cons,m7,c7]
+   refine ⟨congrArg (w :: ·) ih_map,?_,?_⟩
+   · rw [t7,ih_or]
+   · intro i hi
+     cases List.mem_cons.mp hi with
+     | inl ei =>
+      subst i;simp only [d6,beq_self_eq_true,ite_true]
+      have hni_r:∀ p∈r'.2,p.1≠w:=fun p hp' hpw =>
+       hw_ni (g8 w (ih_map▸List.mem_map.mpr ⟨p,hp',hpw⟩))
+      have hni_d:∀ p∈c7 ws,p.1≠w:=fun p hp' hpw=>by
+       rw [y8] at hp';obtain ⟨u,hu,rfl⟩:=List.mem_map.mp hp';exact hw_ni (hpw▸hu)
+      rw [m5 hni_r,m5 hni_d,ih_or]
+     | inr mi =>
+      have hne:w≠i:=fun h=>hw_ni (h▸g8 i mi)
+      have hbf:(w==i)=false:=beq_false_of_ne hne;simp only [d6,hbf,Bool.false_eq_true,ite_false];rw [t7,ih_ex i mi]
+  | false =>
+   simp only [c7,m7]
+   have hmw:c8 (w :: ws) m=c8 ws (Nat.shiftRight m 1):=by
+    simp only [c8]
+    cases hm0:Nat.beq m 0 with
+    | true =>
+     have h0:m=0:=Nat.eq_of_beq_eq_true hm0;subst h0;exact (bw ws).symm
+    | false=>simp only [hbit]
+   rw [hmw];refine ⟨ih_map,?_,?_⟩
+   · change (r'.1|||d)|||m7 r'.2=d|||m7 (c7 ws)
+     rw [cb r'.1 d,p7,ih_or]
+   · intro i mi
+     have hne:w≠i:=fun h=>hw_ni (h▸g8 i mi)
+     have hbf:(w==i)=false:=beq_false_of_ne hne;simp only [d6,hbf,Bool.false_eq_true,ite_false]
+     change (r'.1|||d)|||d6 i r'.2=d|||d6 i (c7 ws)
+     rw [cb r'.1 d,p7,ih_ex i mi]
+def k6 (pt out:Nat):List (Nat×Nat)->Nat×List (Nat×Nat)
+ | []=>(0,[])
+ | (w,d) :: rest =>
+  let (suf,acc):=k6 pt (Nat.lor out d) rest;let ex:=Nat.lor out suf
+  (Nat.lor d suf,(w,Nat.land (v3 (Nat.xor pt (Nat.land pt ex))) full) :: acc)
+theorem t5 {ins ds:List (Nat×Nat)} (hnd:(ins.map Prod.fst).Nodup):∀ {out:Nat} (_h:∀ p∈ins,out|||d6 p.1 ins=d6 p.1 ds),(k6 c5 out ins).1=m7 ins/\(k6 c5 out ins).2=h3 ds (ins.map Prod.fst):=by
+ induction ins with
+ | nil=>intro out _; exact ⟨rfl,rfl⟩
+ | cons p rest ih =>
+  rcases p with ⟨w,d⟩
+  intro out h;obtain ⟨hw_ni,hnd_r⟩:=List.nodup_cons.mp hnd
+  have hrest:∀ q∈rest,(out|||d)|||d6 q.1 rest=d6 q.1 ds:=by
+   intro q hq
+   have hne:w≠q.1:=fun heq=>hw_ni (heq▸List.mem_map.mpr ⟨q,hq,rfl⟩)
+   have hbf:(w==q.1)=false:=beq_false_of_ne hne;have h1:=h q (List.mem_cons_of_mem _ hq);simp only [d6,hbf,Bool.false_eq_true,ite_false] at h1;rw [p7,h1]
+  obtain ⟨ih1,ih2⟩:=ih hnd_r hrest
+  have hni_r:∀ q∈rest,q.1≠w:=fun q hq heq=>hw_ni (List.mem_map.mpr ⟨q,hq,heq⟩)
+  have hex_w:out|||m7 rest=d6 w ds:=by
+   have h0:=h (w,d) (List.mem_cons_self ..);simp only [d6,beq_self_eq_true,ite_true] at h0;rw [← m5 hni_r,h0]
+  simp only [k6,m7,h3,List.map_cons]
+  change (d|||(k6 c5 (out|||d) rest).1=d|||m7 rest) /\
+   ((w,v3 (c5^^^(c5&&&(out|||(k6 c5 (out|||d) rest).1)))&&&full) :: (k6 c5 (out|||d) rest).2=(w,d9 ds w) :: h3 ds (rest.map Prod.fst))
+  rw [ih1,ih2,hex_w,cw];exact ⟨rfl,rfl⟩
+def l7 (pt:Nat) (pds:List (Nat×Nat)) (ws:List Nat) (mask budget:Nat):Bool :=
+ let (out,ins):=b8 pds ws mask
+ Nat.blt (Nat.add budget 2) (Nat.add ws.length ins.length)&&s4 (k6 pt out ins).2
+def l8 (pt:Nat) (pds:List (Nat×Nat)) (ws:List Nat) (mask budget:Nat):Bool :=
+ let (out,ins):=b8 pds ws mask
+ match ins with
+ | []=>false
+ | _ :: _=>Nat.blt (Nat.add budget 1) (Nat.add ws.length ins.length)&&k0 (k6 pt out ins).2
+theorem x8 {pds:List (Nat×Nat)} (hp:g5 pds) {ws:List Nat} (hnd:b2 ws=true) (mask budget:Nat):l7 c5 pds ws mask budget=g7 ws mask budget:=by
+ have nd:=d0 hnd;obtain ⟨hmap,_,hex⟩:=m8 nd hp mask
+ have hnd_ins:((b8 pds ws mask).2.map Prod.fst).Nodup:=by
+  rw [hmap]; exact d0 (g2 hnd)
+ have hall:∀ p∈(b8 pds ws mask).2,
+  (b8 pds ws mask).1|||d6 p.1 (b8 pds ws mask).2=d6 p.1 (c7 ws):=by
+  intro p hp';exact hex p.1 (hmap▸List.mem_map.mpr ⟨p,hp',rfl⟩)
+ obtain ⟨_,hsens⟩:=t5 hnd_ins hall
+ have hlen:(b8 pds ws mask).2.length=(c8 ws mask).length:=by
+  rw [← hmap,List.length_map]
+ simp only [l7,g7,hnd,Bool.true_and,fg,hlen,hsens,hmap];rfl
+theorem y4 {pds:List (Nat×Nat)} (hp:g5 pds) {ws:List Nat} (hnd:b2 ws=true) (mask budget:Nat):l8 c5 pds ws mask budget=j9 ws mask budget:=by
+ have nd:=d0 hnd;obtain ⟨hmap,_,hex⟩:=m8 nd hp mask
+ have hnd_ins:((b8 pds ws mask).2.map Prod.fst).Nodup:=by
+  rw [hmap]; exact d0 (g2 hnd)
+ have hall:∀ p∈(b8 pds ws mask).2,
+  (b8 pds ws mask).1|||d6 p.1 (b8 pds ws mask).2=d6 p.1 (c7 ws):=by
+  intro p hp';exact hex p.1 (hmap▸List.mem_map.mpr ⟨p,hp',rfl⟩)
+ obtain ⟨_,hsens⟩:=t5 hnd_ins hall
+ have hlen:(b8 pds ws mask).2.length=(c8 ws mask).length:=by
+  rw [← hmap,List.length_map]
+ simp only [l8,j9,hnd,Bool.and_true,w1]
+ cases hins:(b8 pds ws mask).2 with
+ | nil =>
+  have hmw:c8 ws mask=[]:=by rw [← hmap,hins]; rfl
+  simp [hmw]
+ | cons a rest =>
+  have hmw:c8 ws mask=a.1 :: rest.map Prod.fst:=by rw [← hmap,hins]; rfl
+  have hlen':(a :: rest).length=(a.1 :: rest.map Prod.fst).length:=by simp
+  rw [hins] at hsens;simp only [hmw,List.isEmpty_cons,Bool.not_false,Bool.true_and];rw [hsens,hlen'];rfl
+theorem s8 {pds:List (Nat×Nat)} {s:State} {mask:Nat} (hp:g5 pds) (hnd:b2 s.words=true) (pass:l7 c5 pds s.words mask s.bin=true):¬c2 full b4 s :=
+ m9 (x8 hp hnd mask s.bin▸pass)
+theorem t2 {pds:List (Nat×Nat)} {s:State} {mask:Nat} (hp:g5 pds) (hnd:b2 s.words=true) (pass:l8 c5 pds s.words mask s.bin=true):¬c2 full b4 s :=
+ t0 (y4 hp hnd mask s.bin▸pass)
+end b7.c4
+namespace b7
+open c3 PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
+theorem gd {b u:Nat} (run:j0 full b4 b u h4.toFinset):9<=b/\2<=u:=by
+ constructor
+ · by_contra! small
+   have cert:c4.g7 (s1 8 u).words 47 (s1 8 u).bin=true:=by
+    change c4.g7 h4 47 8=true;decide +kernel
+   exact c4.m9 cert ⟨b,u,by change b<=8; omega,by rfl,run⟩
+ · have bound:=n0 (r:=32) (xs:=[40,42,58]) run (by decide +kernel)
+   have two:d2 b4 32 [40,42,58]=2:=by decide +kernel
+   rw [two] at bound;by_contra! small
+   have cases:u=0\/u=1:=by omega
+   rcases cases with zero|one <;> simp_all
+theorem kf {s:Nat} (ok:HasCircuitSize 6 (fun x:Fin 6->Bool=>b4.testBit (tableIndex x)) s):∃ b u,b+u<=s/\9<=b/\2<=u/\j0 full b4 b u h4.toFinset:=by
+ obtain ⟨C,fan,size,eval⟩:=ok
+ have sampleTarget:∀ r:Fin 64,b4.testBit (tableIndex (fun i:Fin 6=>r.val.testBit i.val))=b4.testBit r.val:=by decide
+ have rep (i:Fin 64):C.eval (q5 i)=b4.testBit i.val :=
+  (eval _).trans (sampleTarget i)
+ obtain ⟨b,u,total,run⟩:=jt fan rep;obtain ⟨binMin,notMin⟩:=gd run;exact ⟨b,u,total.trans size,binMin,notMin,run⟩
+end b7
+namespace b7.df
+open c3
+open b0
+def mask (mode:Bool) (w:Nat):=m2 mode (c4.rows w) (c4.cols w)
+def bank (mode:Bool) (ws:List Nat):=ws.map (fun w=>(w,mask mode w))
+def rest (ds:List (Nat×Nat)) (a b:Nat):=ds.filter (fun p=>p.1 != a&&p.1 != b)
+def k9 (ds:List (Nat×Nat)):=ds.foldr (fun p r=>p.2|||r) 0
+def w5 (pred:Bool) (x:Nat):=if pred then x else 0
+def n8 (n:Nat) (a b:Nat) (ka kb:Bool):=n+1+(ka&&(a != b||kb)).toNat+(kb&&a != b).toNat
+theorem dn {s:State} (pos:c2 full b4 s):s.words.toFinset.card<=s.bin+1:=by
+ obtain ⟨b,u,fit,_,run⟩:=pos;obtain ⟨m,⟨c,bounds,_⟩,total⟩:=run.binRun.color
+ by_cases em:s.words.toFinset = ∅
+ · simp [em]
+ · obtain ⟨w,hw⟩:=Finset.nonempty_iff_ne_empty.mpr em
+   have h:=bounds w hw;omega
+theorem gq (mode:Bool) (ws:List Nat) (a b:Nat):(rest (bank mode ws) a b).map Prod.fst=ws.filter (fun w=>w != a&&w != b):=by
+ induction ws with
+ | nil=>simp [rest,bank]
+ | cons w ws ih =>
+  by_cases hit:w != a&&w != b
+  · simpa [bank,rest,hit] using congrArg (List.cons w) ih
+  · simpa [bank,rest,hit] using ih
+theorem hn {ws:List Nat} {z a b:Nat} (nd:ws.Nodup) (ha:a∈ws) (hb:b∈ws) (fresh:z∉ws) (ka kb:Bool) (mode:Bool):(c9 ws z a b ka kb).toFinset.card=n8 (rest (bank mode ws) a b).length a b ka kb:=by
+ let tail:=ws.filter (fun v=>v != a&&v != b)
+ let S:=tail.toFinset
+ have lengthEq:(rest (bank mode ws) a b).length=tail.length:=by
+  simpa [tail] using congrArg List.length (gq mode ws a b)
+ rw [lengthEq];have seteq:(c9 ws z a b ka kb).toFinset =
+  insert z (b0.b3 (b0.b3 S (kb&&a != b) b) (ka&&(a != b||kb)) a):=by
+  ext i
+  by_cases ea:i=a <;> by_cases eb:i=b <;> cases ka <;> cases kb <;>
+   by_cases eq:a=b <;> simp_all [List.mem_toFinset,w8,b0.b3,S,tail]
+ rw [seteq]
+ have na:a∉S:=by simp [S,tail]
+ have nb:b∉S:=by simp [S,tail]
+ have nz:z∉S:=by simp [S,tail,fresh]
+ have nza:z≠a:=by rintro rfl;exact fresh ha
+ have nzb:z≠b:=by rintro rfl;exact fresh hb
+ have card:S.card=tail.length:=List.toFinset_card_of_nodup (nd.filter _)
+ by_cases eq:a=b
+ · subst b
+   cases ka <;> cases kb <;> simp_all [b0.b3,n8,Finset.card_insert_of_notMem]
+ · have neB:(a != b)=true:=bne_iff_ne.mpr eq
+   simp only [n8,neB]
+   cases ka <;> cases kb <;> simp_all [b0.b3,Finset.card_insert_of_notMem] <;> omega
+theorem gw {x:Nat×Nat} {ds:List (Nat×Nat)} {j:Nat} (mem:x∈ds) (high:x.2.testBit j=true):(k9 ds).testBit j=true:=by
+ induction ds with
+ | nil=>simp at mem
+ | cons q ds ih =>
+  rcases List.mem_cons.mp mem with same|tail
+  · subst q; simp [k9,Nat.testBit_or,high]
+  · simp only [k9,List.foldr_cons,Nat.testBit_or,Bool.or_eq_true]
+    exact Or.inr (ih tail)
+def k3 (base zmask amask bmask:Nat) (ka kb:Bool) :=
+ base|||zmask|||w5 ka amask|||w5 kb bmask
+theorem gx {ws:List Nat} {z a b j:Nat} {ka kb mode:Bool} {v:Nat} (mem:v∈c9 ws z a b ka kb) (high:(mask mode v).testBit j=true):(k3 (k9 (rest (bank mode ws) a b)) (mask mode z) (mask mode a) (mask mode b) ka kb).testBit j=true:=by
+ simp only [k3,Nat.testBit_or,Bool.or_eq_true]
+ rcases (w8.mp mem) with hz | ⟨hw,sa,sb⟩
+ · exact Or.inl (Or.inl (Or.inr (hz▸high)))
+ · by_cases ea:v=a
+   · have k:=sa.resolve_left (not_not.mpr ea)
+     exact Or.inl (Or.inr (by simpa [w5,k,←ea] using high))
+   by_cases eb:v=b
+   · have k:=sb.resolve_left (not_not.mpr eb)
+     exact Or.inr (by simpa [w5,k,←eb] using high)
+   have hm:(v,mask mode v)∈rest (bank mode ws) a b:=by
+    apply List.mem_filter.mpr
+    exact ⟨List.mem_map.mpr ⟨v,hw,rfl⟩,by simp [ea,eb]⟩
+   exact Or.inl (Or.inl (Or.inl (gw hm high)))
+theorem jr {ws:List Nat} {z a b maskAll:Nat} {ka kb mode:Bool} (cover:∀ (v j:Nat),v∈c9 ws z a b ka kb->(mask mode v).testBit j=true->maskAll.testBit j=true) (cut:(c4.b9&&&maskAll) != c4.b9):c4.kd mode (c9 ws z a b ka kb)=true:=by
+ apply bne_iff_ne.mpr;intro bad;apply bne_iff_ne.mp cut;apply Nat.eq_of_testBit_eq;intro j;rw [Nat.testBit_and]
+ by_cases yes:c4.b9.testBit j=true
+ · have eq:=congrArg (fun n:Nat=>n.testBit j) bad
+   simp only [Nat.testBit_and,yes,Bool.true_and] at eq;have locate {xs:List Nat} (ok:(c4.bad mode xs).testBit j=true) :
+    ∃ v∈xs,(mask mode v).testBit j=true:=by
+    induction xs with
+    | nil=>simp [c4.bad] at ok
+    | cons v vs ih =>
+     rw [c4.bad,Nat.testBit_or,Bool.or_eq_true] at ok
+     rcases ok with first|t
+     · exact ⟨v,by simp,first⟩
+     · obtain ⟨u,hu,ok⟩:=ih t;exact ⟨u,List.mem_cons_of_mem _ hu,ok⟩
+   obtain ⟨v,hv,on⟩:=locate eq;simp [yes,cover v j hv on]
+ · cases bx:c4.b9.testBit j <;> simp_all
+def s3:List (Bool×Bool):=g0.flatMap (fun a=>g0.map (fun b=>(a,b)))
+def r3:List (Bool×Bool):=g0.map (fun k=>(k,k))
+def r0 (ws:List Nat) (bin inv:Nat) (ds:List (Nat×Nat)) (a b:Nat×Nat) (z:Nat) (pairs:List (Bool×Bool)):List State :=
+ let tail:=rest ds a.1 b.1;let base:=k9 tail;let zm:=mask (inv==0) z;let nd:=b2 ws
+ pairs.filterMap fun k =>
+  if nd&&Nat.blt (bin+1) (n8 tail.length a.1 b.1 k.1 k.2) then none
+  else if (c4.b9&&&k3 base zm a.2 b.2 k.1 k.2) != c4.b9 then none
+  else some ⟨c9 ws z a.1 b.1 k.1 k.2,bin,inv⟩
+theorem kl {ws:List Nat} {bin inv a b z:Nat} {ka kb:Bool} {ps:List (Bool×Bool)} (mem:(ka,kb)∈ps) (ha:a∈ws) (hb:b∈ws) (fresh:z∉ws) (pos:c2 full b4 ⟨c9 ws z a b ka kb,bin,inv⟩):(⟨c9 ws z a b ka kb,bin,inv⟩:State)∈r0 ws bin inv (bank (inv==0) ws) (a,mask (inv==0) a) (b,mask (inv==0) b) z ps:=by
+ apply List.mem_filterMap.mpr;refine ⟨(ka,kb),mem,?_⟩;simp only [r0]
+ split
+ next denied =>
+  obtain ⟨nd,large⟩:=Bool.and_eq_true_iff.mp denied;have card:=dn pos;change (c9 ws z a b ka kb).toFinset.card<=bin+1 at card;rw [hn (d0 nd) ha hb fresh ka kb (inv==0)] at card;have greater:=y3 large;omega
+ next good =>
+  split
+  next cut =>
+   apply False.elim
+   exact c4.gy (s:=⟨c9 ws z a b ka kb,bin,inv⟩) (jr (fun _ _ m h=>gx m h) cut) pos
+  next=>rfl
+def n5 (s:State):List State :=
+ (if s.inv=0 then [] else
+  let u:=s.inv-1;let ds:=bank (u==0) s.words
+  ds.flatMap fun a =>
+   let z:=b6 full a.1
+   if d5 full s.words z then r0 s.words s.bin u ds a a z r3 else []) ++
+ (if s.bin=0 then [] else
+  let ds:=bank (s.inv==0) s.words
+  ds.flatMap fun a=>ds.flatMap fun b =>
+   if b.1<a.1 then g0.flatMap (fun op =>
+    let z:=b5 full op a.1 b.1
+    if d5 full s.words z then r0 s.words (s.bin-1) s.inv ds a b z s3 else []) else [])
+theorem t8 {ws:List Nat} {z:Nat} (h:d5 full ws z=true):z∉ws:=by
+ have:=(Bool.and_eq_true_iff.mp h).2
+ simpa [List.contains_iff_mem] using this
+theorem cm {ws:List Nat} (mode:Bool) {a:Nat} (ha:a∈ws):(a,mask mode a)∈bank mode ws :=
+ List.mem_map.mpr ⟨a,ha,rfl⟩
+theorem kc {s t:State} (member:t∈c3.n5 full s) (pos:c2 full b4 t):t∈n5 s:=by
+ rcases List.mem_append.mp member with un|bi
+ · apply List.mem_append_left
+   by_cases zero:s.inv=0
+   · simpa [zero] using un
+   simp only [zero,ite_false] at un ⊢;obtain ⟨l,hl,rfl⟩:=List.mem_map.mp un;obtain ⟨a,ha,h⟩:=List.mem_flatMap.mp hl;apply List.mem_flatMap.mpr;refine ⟨(a,mask ((s.inv-1)==0) a),cm _ ha,?_⟩
+   by_cases al:d5 full s.words (b6 full a)=true
+   · simp only [al,ite_true] at h ⊢
+     obtain ⟨k,hk,rfl⟩:=List.mem_map.mp h;exact kl (List.mem_map.mpr ⟨k,hk,rfl⟩) ha ha (t8 al) pos
+   · simp [al] at h
+ · apply List.mem_append_right
+   by_cases zero:s.bin=0
+   · simpa [zero] using bi
+   simp only [zero,ite_false] at bi ⊢;obtain ⟨l,hl,rfl⟩:=List.mem_map.mp bi;obtain ⟨a,ha,h⟩:=List.mem_flatMap.mp hl;obtain ⟨b,hb,h⟩:=List.mem_flatMap.mp h;apply List.mem_flatMap.mpr;refine ⟨(a,mask (s.inv==0) a),cm _ ha,List.mem_flatMap.mpr ⟨(b,mask (s.inv==0) b),cm _ hb,?_⟩⟩
+   by_cases ord:b<a
+   · simp only [ord,ite_true] at h ⊢
+     obtain ⟨op,hop,h⟩:=List.mem_flatMap.mp h;apply List.mem_flatMap.mpr;refine ⟨op,hop,?_⟩
+     by_cases al:d5 full s.words (b5 full op a b)=true
+     · simp only [al,ite_true] at h ⊢
+       obtain ⟨ka,hka,h⟩:=List.mem_flatMap.mp h;obtain ⟨kb,hkb,rfl⟩:=List.mem_map.mp h;exact kl (List.mem_flatMap.mpr ⟨ka,hka,List.mem_map.mpr ⟨kb,hkb,rfl⟩⟩) ha hb (t8 al) pos
+     · simp [al] at h
+   · simp [ord] at h
+theorem jm {s:State} (pos:c2 full b4 s):y1 b4 s=true\/∃ t∈n5 s,c2 full b4 t:=by
+ rcases dz pos with done|⟨t,h,p⟩
+ · exact Or.inl done
+ · exact Or.inr ⟨t,kc h p,p⟩
+def r6 (d:Nat) (conj:Bool) (a b:Nat):Nat :=
+ match conj with | true=>Nat.land (Nat.land a b) d | false=>Nat.land (Nat.lor a b) d
+theorem fn (d:Nat) (conj:Bool) (a b:Nat):r6 d conj a b=b5 d conj a b:=by
+ cases conj <;> rfl
+def p8 (d a:Nat):Nat:=Nat.xor d (Nat.land d a)
+theorem dw (d a:Nat):p8 d a=b6 d a:=rfl
+def x0 (mono:Bool) (pos neg:Nat):Nat :=
+ match mono with | true=>Nat.xor pos (Nat.land pos neg) | false=>Nat.xor pos neg
+theorem z7 (mono:Bool) (pos neg:Nat):x0 mono pos neg=m2 mono pos neg:=by
+ cases mono <;> rfl
+def jf (mode:Bool) (w:Nat):Nat:=x0 mode (c4.jw w) (c4.jx w)
+theorem fl (mode:Bool) (w:Nat):jf mode w=mask mode w:=z7 mode _ _
+def fv (mode:Bool):List Nat->List (Nat×Nat)
+ | []=>[]
+ | w :: ws=>(w,jf mode w) :: fv mode ws
+theorem ft (mode:Bool) (ws:List Nat):fv mode ws=bank mode ws:=by
+ induction ws with
+ | nil=>rfl
+ | cons w ws ih=>simp [fv,bank,fl,ih]
+def k2 (a b:Nat):List (Nat×Nat)->Nat×Nat
+ | []=>(0,0)
+ | p :: ps =>
+  match Nat.beq p.1 a with
+  | true=>k2 a b ps
+  | false=>match Nat.beq p.1 b with
+   | true=>k2 a b ps
+   | false =>
+    let (cnt,msk):=k2 a b ps
+    (Nat.add cnt 1,Nat.lor p.2 msk)
+theorem bl (a b:Nat) (ds:List (Nat×Nat)):k2 a b ds=((rest ds a b).length,k9 (rest ds a b)):=by
+ induction ds with
+ | nil=>rfl
+ | cons p ps ih =>
+  have ha:(p.1 != a) = !Nat.beq p.1 a:=rfl;have hb:(p.1 != b) = !Nat.beq p.1 b:=rfl;simp only [rest] at ih;simp only [k2,rest,List.filter_cons,ha,hb]
+  cases Nat.beq p.1 a with
+  | true=>simpa using ih
+  | false =>
+   cases Nat.beq p.1 b with
+   | true=>simpa using ih
+   | false =>
+    simp only [Bool.not_false,Bool.and_self,ite_true,List.length_cons,k9,List.foldr_cons];rw [ih];rfl
+def br (pred:Bool) (x:Nat):=match pred with | true=>x | false=>0
+theorem fj (pred:Bool) (x:Nat):br pred x=w5 pred x:=by cases pred <;> rfl
+def jl (n:Nat) (a b:Nat) (ka kb:Bool) :=
+ Nat.add (Nat.add (Nat.add n 1) (ka&&(!Nat.beq a b||kb)).toNat) (kb && !Nat.beq a b).toNat
+theorem hf (n a b:Nat) (ka kb:Bool):jl n a b ka kb=n8 n a b ka kb:=rfl
+def v2 (base zmask amask bmask:Nat) (ka kb:Bool) :=
+ Nat.lor (Nat.lor (Nat.lor base zmask) (br ka amask)) (br kb bmask)
+theorem ct (base zmask amask bmask:Nat) (ka kb:Bool):v2 base zmask amask bmask ka kb=k3 base zmask amask bmask ka kb:=by
+ simp only [v2,k3,fj]; rfl
+def v7:List (Bool×Bool):=[(false,false),(false,true),(true,false),(true,true)]
+def x7:List (Bool×Bool):=[(false,false),(true,true)]
+theorem cy:v7=s3:=rfl
+theorem dt:x7=r3:=rfl
+def k4 (st:Nat) (ws:List Nat) (bin inv tlen base zm:Nat) (a b:Nat×Nat) (z:Nat) (nd:Bool):List (Bool×Bool)->List State
+ | []=>[]
+ | k :: ks =>
+  match nd&&Nat.blt (Nat.add bin 1) (jl tlen a.1 b.1 k.1 k.2) with
+  | true=>k4 st ws bin inv tlen base zm a b z nd ks
+  | false =>
+   match Nat.beq (Nat.land st (v2 base zm a.2 b.2 k.1 k.2)) st with
+   | false=>k4 st ws bin inv tlen base zm a b z nd ks
+   | true=>⟨gj ws z a.1 b.1 k.1 k.2,bin,inv⟩ :: k4 st ws bin inv tlen base zm a b z nd ks
+theorem dx (ws:List Nat) (bin inv:Nat) (ds:List (Nat×Nat)) (a b:Nat×Nat) (z:Nat) (pairs:List (Bool×Bool)):k4 c4.b9 ws bin inv (rest ds a.1 b.1).length (k9 (rest ds a.1 b.1)) (mask (inv==0) z) a b z (b2 ws) pairs=r0 ws bin inv ds a b z pairs:=by
+ induction pairs with
+ | nil=>rfl
+ | cons k ks ih =>
+  simp only [k4,r0,List.filterMap_cons,hf,ct,dd] at ih ⊢
+  cases h1:(b2 ws&&Nat.blt (bin+1) (n8 (rest ds a.1 b.1).length a.1 b.1 k.1 k.2)) with
+  | true=>simpa [h1] using ih
+  | false =>
+   have hne:((c4.b9&&&k3 (k9 (rest ds a.1 b.1)) (mask (inv==0) z) a.2 b.2 k.1 k.2) != c4.b9) =
+    !Nat.beq (Nat.land c4.b9 (k3 (k9 (rest ds a.1 b.1)) (mask (inv==0) z) a.2 b.2 k.1 k.2)) c4.b9:=rfl
+   cases h2:Nat.beq (Nat.land c4.b9 (k3 (k9 (rest ds a.1 b.1)) (mask (inv==0) z) a.2 b.2 k.1 k.2)) c4.b9 with
+   | false =>
+    simp only [h2,hne,Bool.not_false,ite_true];exact ih
+   | true =>
+    simp only [h2,hne,Bool.not_true];exact congrArg _ ih
+def x9 (st:Nat) (ws:List Nat) (bin inv:Nat) (ds:List (Nat×Nat)) (a b:Nat×Nat) (z:Nat) (nd:Bool) (pairs:List (Bool×Bool)):List State :=
+ let (tlen,base):=k2 a.1 b.1 ds;let zm:=jf (Nat.beq inv 0) z
+ k4 st ws bin inv tlen base zm a b z nd pairs
+theorem dc (ws:List Nat) (bin inv:Nat) (ds:List (Nat×Nat)) (a b:Nat×Nat) (z:Nat) (pairs:List (Bool×Bool)):x9 c4.b9 ws bin inv ds a b z (b2 ws) pairs=r0 ws bin inv ds a b z pairs:=by
+ simp only [x9,bl,fl];exact dx ws bin inv ds a b z pairs
+theorem j6 {st:Nat} {ws:List Nat} {bin inv tlen base zm:Nat} {a b:Nat×Nat} {z:Nat} {nd:Bool} {pairs:List (Bool×Bool)} (hord:b2 ws=true) (hz:z∉ws):∀ t∈k4 st ws bin inv tlen base zm a b z nd pairs,b2 t.words=true:=by
+ induction pairs with
+ | nil=>intro t ht; cases ht
+ | cons k ks ih =>
+  intro t ht;simp only [k4] at ht
+  split at ht
+  · exact ih t ht
+  · split at ht
+    · exact ih t ht
+    · cases List.mem_cons.mp ht with
+      | inl e=>subst e; simpa [dd] using z9 hord hz
+      | inr m=>exact ih t m
+def n1 (st:Nat) (ws:List Nat) (bin u:Nat) (nd:Bool) (ds:List (Nat×Nat)):List (Nat×Nat)->List State
+ | []=>[]
+ | a :: rest =>
+  let z:=p8 full a.1
+  let cur:=match l1 full ws z with | true=>x9 st ws bin u ds a a z nd x7 | false=>[]
+  cur++n1 st ws bin u nd ds rest
+theorem dg (ws:List Nat) (bin u:Nat) (ds:List (Nat×Nat)) (xs:List (Nat×Nat)):n1 c4.b9 ws bin u (b2 ws) ds xs=xs.flatMap (fun a=>let z:=b6 full a.1; if d5 full ws z then r0 ws bin u ds a a z r3 else []):=by
+ induction xs with
+ | nil=>rfl
+ | cons a rest ih =>
+  show (match l1 full ws (p8 full a.1) with
+   | true=>x9 c4.b9 ws bin u ds a a (p8 full a.1) (b2 ws) x7
+   | false=>[])++n1 c4.b9 ws bin u (b2 ws) ds rest =
+   (if d5 full ws (b6 full a.1) then r0 ws bin u ds a a (b6 full a.1) r3 else []) ++
+   rest.flatMap (fun a=>let z:=b6 full a.1; if d5 full ws z then r0 ws bin u ds a a z r3 else [])
+  rw [dw,m4,dt,dc,ih]
+  cases d5 full ws (b6 full a.1) <;> rfl
+theorem s5 {st:Nat} {ws:List Nat} {bin u:Nat} {nd:Bool} {ds xs:List (Nat×Nat)} (hord:b2 ws=true):∀ t∈n1 st ws bin u nd ds xs,b2 t.words=true:=by
+ induction xs with
+ | nil=>intro t ht; cases ht
+ | cons a rest ih =>
+  intro t ht;simp only [n1,List.mem_append] at ht
+  cases ht with
+  | inl h1 =>
+   cases hal:l1 full ws (p8 full a.1) with
+   | false=>simp [hal] at h1
+   | true =>
+    simp only [hal] at h1;rw [m4] at hal;exact j6 hord (m6 hal) t h1
+  | inr h2=>exact ih t h2
+def n6 (st:Nat) (ws:List Nat) (b1 inv:Nat) (nd:Bool) (ds:List (Nat×Nat)) (a:Nat×Nat):List (Nat×Nat)->List State
+ | []=>[]
+ | b :: rest =>
+  match Nat.blt b.1 a.1 with
+  | false=>n6 st ws b1 inv nd ds a rest
+  | true =>
+   let z0:=r6 full false a.1 b.1
+   let c0:=match l1 full ws z0 with | true=>x9 st ws b1 inv ds a b z0 nd v7 | false=>[]
+   let z1:=r6 full true a.1 b.1
+   let c1:=match l1 full ws z1 with | true=>x9 st ws b1 inv ds a b z1 nd v7 | false=>[]
+   c0++c1++n6 st ws b1 inv nd ds a rest
+theorem fs (ws:List Nat) (b1 inv:Nat) (ds:List (Nat×Nat)) (a:Nat×Nat) (xs:List (Nat×Nat)):n6 c4.b9 ws b1 inv (b2 ws) ds a xs=xs.flatMap (fun b=>if b.1 < a.1 then g0.flatMap (fun op=>let z:=b5 full op a.1 b.1; if d5 full ws z then r0 ws b1 inv ds a b z s3 else []) else []):=by
+ induction xs with
+ | nil=>rfl
+ | cons b rest ih =>
+  simp only [n6,List.flatMap_cons,ih]
+  cases hlt:Nat.blt b.1 a.1 with
+  | false =>
+   have hnlt:¬(b.1 < a.1):=fun h=>Bool.noConfusion (hlt.symm.trans (Nat.ble_eq_true_of_le h))
+   simp [hnlt]
+  | true =>
+   have hlt':b.1 < a.1:=y3 hlt;dsimp only
+   simp only [hlt',ite_true,g0,List.flatMap_cons,List.flatMap_nil,List.append_nil,
+    fn,m4,cy,dc]
+   cases d5 full ws (b5 full false a.1 b.1) <;> cases d5 full ws (b5 full true a.1 b.1) <;> simp [List.append_assoc]
+theorem w0 {st:Nat} {ws:List Nat} {b1 inv:Nat} {nd:Bool} {ds xs:List (Nat×Nat)} {a:Nat×Nat} (hord:b2 ws=true):∀ t∈n6 st ws b1 inv nd ds a xs,b2 t.words=true:=by
+ induction xs with
+ | nil=>intro t ht; cases ht
+ | cons b rest ih =>
+  intro t ht;simp only [n6] at ht
+  cases hlt:Nat.blt b.1 a.1 with
+  | false=>simp only [hlt] at ht; exact ih t ht
+  | true =>
+   simp only [hlt,List.mem_append] at ht
+   rcases ht with (h0 | h1) | h2
+   · cases hal:l1 full ws (r6 full false a.1 b.1) with
+     | false=>simp [hal] at h0
+     | true =>
+      simp only [hal] at h0;rw [m4] at hal;exact j6 hord (m6 hal) t h0
+   · cases hal:l1 full ws (r6 full true a.1 b.1) with
+     | false=>simp [hal] at h1
+     | true =>
+      simp only [hal] at h1;rw [m4] at hal;exact j6 hord (m6 hal) t h1
+   · exact ih t h2
+def q1 (st:Nat) (ws:List Nat) (b1 inv:Nat) (nd:Bool) (ds:List (Nat×Nat)):List (Nat×Nat)->List State
+ | []=>[]
+ | a :: rest=>n6 st ws b1 inv nd ds a ds++q1 st ws b1 inv nd ds rest
+theorem fr (ws:List Nat) (b1 inv:Nat) (ds:List (Nat×Nat)) (xs:List (Nat×Nat)):q1 c4.b9 ws b1 inv (b2 ws) ds xs=xs.flatMap (fun a=>ds.flatMap (fun b=>if b.1 < a.1 then g0.flatMap (fun op=>let z:=b5 full op a.1 b.1; if d5 full ws z then r0 ws b1 inv ds a b z s3 else []) else [])):=by
+ induction xs with
+ | nil=>rfl
+ | cons a rest ih=>simp only [q1,List.flatMap_cons,fs,ih]
+theorem v9 {st:Nat} {ws:List Nat} {b1 inv:Nat} {nd:Bool} {ds xs:List (Nat×Nat)} (hord:b2 ws=true):∀ t∈q1 st ws b1 inv nd ds xs,b2 t.words=true:=by
+ induction xs with
+ | nil=>intro t ht; cases ht
+ | cons a rest ih =>
+  intro t ht;simp only [q1,List.mem_append] at ht
+  cases ht with
+  | inl h1=>exact w0 hord t h1
+  | inr h2=>exact ih t h2
+def k5 (s:State):List State :=
+ let st:=c4.b9;let nd:=b2 s.words
+ (match s.inv with
+  | 0=>[]
+  | u+1 =>
+   let ds:=fv (Nat.beq u 0) s.words
+   n1 st s.words s.bin u nd ds ds) ++
+ (match s.bin with
+  | 0=>[]
+  | b1+1 =>
+   let ds:=fv (Nat.beq s.inv 0) s.words
+   q1 st s.words b1 s.inv nd ds ds)
+theorem fd (s:State):k5 s=n5 s:=by
+ simp only [k5,n5];congr 1
+ · cases hs:s.inv with
+   | zero=>rfl
+   | succ u =>
+    simp only [Nat.succ_ne_zero,ite_false,Nat.add_sub_cancel,ft];exact dg s.words s.bin u (bank (u==0) s.words) (bank (u==0) s.words)
+ · cases hs:s.bin with
+   | zero=>rfl
+   | succ b1 =>
+    simp only [Nat.succ_ne_zero,ite_false,Nat.add_sub_cancel,ft];exact fr s.words b1 s.inv (bank (s.inv==0) s.words) (bank (s.inv==0) s.words)
+theorem hg {s:State} (pos:c2 full b4 s):y1 b4 s=true\/∃ t∈k5 s,c2 full b4 t:=by
+ rw [fd];exact jm pos
+theorem s9 {s:State} (hord:b2 s.words=true):∀ t∈k5 s,b2 t.words=true:=by
+ intro t ht;simp only [k5,List.mem_append] at ht
+ cases ht with
+ | inl h1 =>
+  cases hs:s.inv with
+  | zero=>simp [hs] at h1
+  | succ u=>simp only [hs] at h1; exact s5 hord t h1
+ | inr h2 =>
+  cases hs:s.bin with
+  | zero=>simp [hs] at h2
+  | succ b1=>simp only [hs] at h2; exact v9 hord t h2
+end b7.df
+namespace g1
+open c3 b7 g6.f3
+def kk (acc:Nat):List Nat->Nat
+ | []=>acc
+ | w :: ws=>kk (Nat.lor (Nat.shiftLeft acc 64) w) ws
+def p (ws:List Nat):Nat:=kk 0 ws
+inductive T8 where
+ | z
+ | l (v:Nat)
+ | n (a0 a1 a2 a3 a4 a5 a6 a7:T8)
+def T8.get:T8->Nat->Nat
+ | T8.z,_=>0
+ | T8.l v,_=>v
+ | T8.n a0 a1 a2 a3 a4 a5 a6 a7,i =>
+  let j:=Nat.shiftRight i 3
+  match Nat.beq (Nat.land i 4) 0 with
+  | true =>
+   match Nat.beq (Nat.land i 2) 0 with
+   | true=>match Nat.beq (Nat.land i 1) 0 with | true=>T8.get a0 j | false=>T8.get a1 j
+   | false=>match Nat.beq (Nat.land i 1) 0 with | true=>T8.get a2 j | false=>T8.get a3 j
+  | false =>
+   match Nat.beq (Nat.land i 2) 0 with
+   | true=>match Nat.beq (Nat.land i 1) 0 with | true=>T8.get a4 j | false=>T8.get a5 j
+   | false=>match Nat.beq (Nat.land i 1) 0 with | true=>T8.get a6 j | false=>T8.get a7 j
+abbrev Z:=T8.z
+abbrev L:=T8.l
+abbrev N:=T8.n
+structure fz where
+ lengths:List Nat
+ symbols:T8
+def y7:Nat->Nat->List Nat
+ | 0,_=>[]
+ | k+1,v=>Nat.land v 63 :: y7 k (Nat.shiftRight v 6)
+def l5 (pt:Nat) (pds:List (Nat×Nat)) (s:State) (code:Nat):Bool :=
+ let tag:=Nat.land code 3
+ match Nat.beq tag 1 with
+ | true=>c4.l7 pt pds s.words (Nat.shiftRight code 2) s.bin
+ | false =>
+  match Nat.beq tag 3 with
+  | true=>c4.l8 pt pds s.words (Nat.shiftRight code 2) s.bin
+  | false =>
+   let p2:=Nat.shiftLeft 1 s.inv;let rs:=y7 (Nat.add p2 p2) (Nat.shiftRight code 2)
+   x2 full s.words (rs.headD 0) rs.tail&&Nat.ble p2 (j1 b4 (rs.headD 0) rs.tail)
+theorem j3 {pds:List (Nat×Nat)} {s:State} {code:Nat} (hv:c4.g5 pds) (hnd:b2 s.words=true) (pass:l5 c4.c5 pds s code=true):¬c2 full b4 s:=by
+ unfold l5 at pass;dsimp only at pass
+ split at pass
+ · exact c4.s8 hv hnd pass
+ · split at pass
+   · exact c4.t2 hv hnd pass
+   · rintro ⟨b,u,_,ufit,run⟩
+     obtain ⟨chain,high⟩:=Bool.and_eq_true_iff.mp pass
+     have hp2:Nat.shiftLeft 1 s.inv=2^s.inv:=by
+      change 1<<<s.inv=2^s.inv;simp [Nat.shiftLeft_eq]
+     rw [gk,hp2] at chain;rw [s6,hp2] at high;have lo:=kg high;have hi:=n0 run chain
+     have le:2^u<=2^s.inv:=Nat.pow_le_pow_right (by decide) ufit
+     exact Nat.not_lt.mpr (Nat.le_trans le lo) hi
+def n2:List Nat->List Nat->Bool
+ | [],[]=>true
+ | a :: as,b :: bs=>Nat.beq a b&&n2 as bs
+ | _,_=>false
+theorem dy {xs ys:List Nat} (h:n2 xs ys=true):xs=ys:=by
+ induction xs generalizing ys with
+ | nil=>cases ys with | nil=>rfl | cons _ _=>simp [n2] at h
+ | cons a as ih =>
+  cases ys with
+  | nil=>simp [n2] at h
+  | cons b bs =>
+   simp only [n2,Bool.and_eq_true] at h;rw [Nat.eq_of_beq_eq_true h.1,ih h.2]
+def q6 (o:Option State) (t:State):Bool :=
+ match o with
+ | none=>false
+ | some s=>Nat.beq s.bin t.bin&&Nat.beq s.inv t.inv&&n2 s.words t.words
+theorem cv {o:Option State} {t:State} (h:q6 o t=true):o=some t:=by
+ cases o with
+ | none=>simp [q6] at h
+ | some s =>
+  simp only [q6,Bool.and_eq_true] at h;have hb:=Nat.eq_of_beq_eq_true h.1.1;have hu:=Nat.eq_of_beq_eq_true h.1.2;have hw:=dy h.2
+  cases s; cases t; simp_all
+def j8 (pt:Nat) (pds:List (Nat×Nat)) (syms:T8) (next:Nat->Option State) (split ebits emask:Nat):List State->Nat->Option Nat
+ | [],s=>some s
+ | t :: ts,s =>
+  match Nat.beq (Nat.land s 1) 0 with
+  | true =>
+   match l5 pt pds t (T8.get syms (Nat.land (Nat.shiftRight s 1) 3)) with
+   | true=>j8 pt pds syms next split ebits emask ts (Nat.shiftRight s 3)
+   | false=>none
+  | false =>
+   match Nat.beq (Nat.land s 2) 0 with
+   | true =>
+    match l5 pt pds t (T8.get syms (Nat.add 4 (Nat.land (Nat.shiftRight s 2) 15))) with
+    | true=>j8 pt pds syms next split ebits emask ts (Nat.shiftRight s 6)
+    | false=>none
+   | false =>
+    match Nat.beq (Nat.land s 4) 0 with
+    | true =>
+     match l5 pt pds t (T8.get syms (Nat.add 20 (Nat.land (Nat.shiftRight s 3) 63))) with
+     | true=>j8 pt pds syms next split ebits emask ts (Nat.shiftRight s 9)
+     | false=>none
+    | false =>
+     let r:=Nat.shiftRight s 3;let code:=Nat.land r emask;let tail:=Nat.shiftRight r ebits
+     match Nat.blt code split with
+     | true =>
+      match q6 (next code) t with
+      | true=>j8 pt pds syms next split ebits emask ts tail
+      | false=>none
+     | false =>
+      match l5 pt pds t (T8.get syms (Nat.add 84 (Nat.sub code split))) with
+      | true=>j8 pt pds syms next split ebits emask ts tail
+      | false=>none
+theorem cf {pds syms next split ebits emask ts s rest} (hv:c4.g5 pds) (hord:∀ t∈ts,b2 t.words=true) (later:∀ i t,next i=some t->¬c2 full b4 t) (ok:j8 c4.c5 pds syms next split ebits emask ts s=some rest):∀ t∈ts,¬c2 full b4 t:=by
+ induction ts generalizing s with
+ | nil=>simp
+ | cons t ts ih =>
+  have ht_ord:b2 t.words=true:=hord t (List.mem_cons_self ..)
+  have hts_ord:∀ z∈ts,b2 z.words=true:=fun z hz=>hord z (List.mem_cons_of_mem _ hz)
+  simp only [j8] at ok
+  split at ok
+  · split at ok
+    · rename_i hcut
+      intro z hz
+      cases List.mem_cons.mp hz with
+      | inl h=>subst h; exact j3 hv ht_ord hcut
+      | inr tail=>exact ih hts_ord ok _ tail
+    · cases ok
+  · split at ok
     · split at ok
       · rename_i hcut
         intro z hz
         cases List.mem_cons.mp hz with
-        | inl h => subst h; exact packedHint_sound hcut
-        | inr tail => exact ih ok _ tail
+        | inl h=>subst h; exact j3 hv ht_ord hcut
+        | inr tail=>exact ih hts_ord ok _ tail
       · cases ok
     · split at ok
       · split at ok
         · rename_i hcut
           intro z hz
           cases List.mem_cons.mp hz with
-          | inl h => subst h; exact packedHint_sound hcut
-          | inr tail => exact ih ok _ tail
+          | inl h=>subst h; exact j3 hv ht_ord hcut
+          | inr tail=>exact ih hts_ord ok _ tail
         · cases ok
       · split at ok
+        · split at ok
+          · rename_i hfound
+            intro z hz
+            cases List.mem_cons.mp hz with
+            | inl h=>subst h; exact later _ _ (cv hfound)
+            | inr tail=>exact ih hts_ord ok _ tail
+          · cases ok
         · split at ok
           · rename_i hcut
             intro z hz
             cases List.mem_cons.mp hz with
-            | inl h => subst h; exact packedHint_sound hcut
-            | inr tail => exact ih ok _ tail
+            | inl h=>subst h; exact j3 hv ht_ord hcut
+            | inr tail=>exact ih hts_ord ok _ tail
           · cases ok
-        · split at ok
-          · split at ok
-            · rename_i hfound
-              intro z hz
-              cases List.mem_cons.mp hz with
-              | inl h => subst h; exact later _ _ (eqOptState_eq hfound)
-              | inr tail => exact ih ok _ tail
-            · cases ok
-          · split at ok
-            · rename_i hcut
-              intro z hz
-              cases List.mem_cons.mp hz with
-              | inl h => subst h; exact packedHint_sound hcut
-              | inr tail => exact ih ok _ tail
-            · cases ok
-theorem rowOK_sound {syms next split ebits emask s code rest} (past : ∀ i t, next i = some t → ¬Possible full target t) (hnd : doneAt target s = false) (ok : edgesAux syms next split ebits emask (Fused.children s) code = some rest) : ¬Possible full target s := by
-  intro run
-  rcases Fused.complete run with terminal | ⟨t,mem,r⟩
-  · rw [terminal] at hnd; cases hnd
-  · exact edgesAux_sound past ok t mem r
-end SixInputCompact
-namespace SixInputCompact
-open SixInputPrefix
-def extras (dictionary : Array Nat) : Nat → Nat → List Nat
-  | 0, _ => []
-  | k+1, v => if v == 0 then [] else dictionary.getD ((v &&& 511) - 1) 0 :: extras dictionary k (v >>> 9)
-def decodeState (dict : Array Nat) (total code : Nat) : State :=
-  let u := code &&& 7
-  let xs := maskWords roots ((code >>> 3) &&& 63) ++ extras dict 4 (code >>> 9)
-  ⟨xs.foldr insertWord [],total-u,u⟩
-def SafeN (bank : Nat → Option State) (first len : Nat) :=
-  ∀ i, first ≤ i → i < first+len → ∀ t, bank i = some t → ¬Possible full target t
-theorem A {bank start a b} (x : SafeN bank start a) (y : SafeN bank (start+a) b) : SafeN bank start (a+b) := by
-  intro i lo hi
-  by_cases cut : i < start+a
-  · exact x i lo cut
-  · exact y i (by omega) (by omega)
-theorem noNext (_i : Nat) (_t : State) (h : (none : Option State) = some _t) : ¬Possible full target _t := by contradiction
-end SixInputCompact
-namespace SixInputCompact
-open SixInputPrefix MorningSuffix
-def fieldsAt (pages : Array Nat) (width i : Nat) :=
-  let word := pages.getD (i >>> 4) 0
-  (word >>> (width * (i &&& 15))) &&& ((1 <<< width) - 1)
-def pageBank (dict : Array Nat) (total n width : Nat) (pages : Array Nat) (i : Nat) : Option State :=
-  if Nat.blt i n then some (decodeState dict total (fieldsAt pages width i)) else none
-def chunkAux (syms : Array Nat) (bank next : Nat → Option State) (split ebits emask : Nat) : Nat → Nat → Nat → Bool
-  | _, 0, _ => true
-  | start, len+1, code =>
-    match bank start with
-    | none => false
-    | some s =>
-      if doneAt target s then false
-      else match edgesAux syms next split ebits emask (Fused.children s) code with
-      | none => false
-      | some rest => chunkAux syms bank next split ebits emask (start+1) len rest
-def chunk (book : Codebook) (bank next : Nat → Option State) (split ebits : Nat) (start len code : Nat) : Bool :=
-  chunkAux book.symbols bank next split ebits ((1 <<< ebits) - 1) start len code
-theorem chunkAuxSafe {syms bank next split ebits emask len start code}
-    (later : ∀ i t, next i = some t → ¬Possible full target t)
-    (pass : chunkAux syms bank next split ebits emask start len code = true) : SafeN bank start len := by
-  induction len generalizing start code with
-  | zero => intro i lo hi; omega
-  | succ n ih =>
-    simp only [chunkAux] at pass
-    cases e : bank start with
-    | none => simp [e] at pass
-    | some t =>
-      rw [e] at pass
-      dsimp only at pass
-      cases hnd : doneAt target t with
-      | true => simp [hnd] at pass
-      | false =>
-        simp only [hnd, Bool.false_eq_true, ite_false] at pass
-        cases he : edgesAux syms next split ebits emask (Fused.children t) code with
-        | none => simp [he] at pass
-        | some rest =>
-          rw [he] at pass
-          dsimp only at pass
-          intro i lo hi z get
-          by_cases eq : i=start
-          · subst i
-            rw [e] at get
-            exact Option.some.inj get ▸ rowOK_sound later hnd he
-          · exact ih pass _ (by omega) (by omega) _ get
-theorem chunkSafe {book bank next split ebits len start code}
-    (later : ∀ i t, next i = some t → ¬Possible full target t)
-    (pass : chunk book bank next split ebits start len code = true) : SafeN bank start len :=
-  chunkAuxSafe later pass
-theorem pageAfter {dict total n width pages} (safe : SafeN (pageBank dict total n width pages) 0 n) :
-    ∀ i t, pageBank dict total n width pages i = some t → ¬Possible full target t := by
-  intro i t get
-  by_cases h : Nat.blt i n = true
-  · have hlt := blt_lt h
-    exact safe i (by omega) (by omega) _ get
-  · simp [pageBank,h] at get
-end SixInputCompact
-end Core
-
-open Core Core.SixInputPrefix Core.SixInputCompact
-namespace ExactFront
-def B : Codebook := ⟨[], #[0x7,0x43,0x23,0x83,0x13,0xb,0x103,0x63,0x33,0x17,0x27,0x1b,0xc3,0x53,0x93,0x47,0x4b,0x3aaa880,0x2b,0xa3,0x123,0x203,0x73,0x10d,0x8b,0x2cf38c0,0x143,0x37,0x113,0x3aa8824,0x596480,0x3b,0xf,0x38c3288,0x87,0x8d,0xb3,0xaaa880,0x289,0x209,0xe3,0x149,0x145,0x67,0x20d,0x32c1050,0x99,0x189,0x219,0x183,0x38c1050,0x115,0x119,0x309,0x249,0x69a480,0x11d,0x5b,0x14d,0x205,0x6b,0x1d,0x9b,0x125,0x159,0xd,0x19,0x10b,0x409,0x185,0x129,0x169,0x12d,0x328a480,0x291,0x24d38c0,0x165,0x285,0x139,0x191,0x328a880,0x4d,0x109,0x155,0x229,0x215,0x124c124,0x151,0x163,0x824184,0x3aa8a2c,0x3aaa884,0xad,0x18d,0x245,0x89,0x32caa8,0x114c32c,0x2d,0x95,0xab,0x135,0x199,0x301,0x305,0x311,0x1154534,0x59,0xd3,0x211,0x6d,0x9d,0x34d164,0x65924c,0x3aa8a24,0x133,0x57,0x105,0x28b2c0,0x186514c,0x181,0x55514c,0x114d258,0x124d154,0x39,0xa7,0x34d250,0xc718c0,0x3288824,0x31,0x35,0xcd,0x107,0x131,0x2498658,0x32aa880,0x29,0x97,0x1b9,0x231,0x411,0xb1,0xb5,0x171,0x225,0x2c9,0x10c3288,0x85,0x161,0x179,0x1a9,0x239,0x329,0x28a480,0x28a880,0xa8a880,0x328a884,0x15,0xa9,0xc9,0x186480,0xc34554,0x2484124,0x3aa8884,0x79,0xbd,0x111,0x195,0x269,0x319,0x32ca24,0x4510c0,0x534c70,0x1154594,0x11cf288,0x2cd38c0,0x328a484,0x32a8824,0x3aa8880,0x2f,0x5d,0x75,0xb9,0xc5,0xdd,0x259,0x299,0x2a9,0x1865154,0x1a70c34,0x3d,0x91,0xcb,0x1b1,0x251,0x283,0x114d250,0x18c1050,0x2cb8e2c,0x3aaa824,0x1f,0x4f,0x69,0xa5,0xf9,0x153,0x19d,0x1a1,0x1ad,0x221,0x223,0x351,0x34d150,0x396480,0x584124,0x24828a8,0x2882498,0x3aa6880,0x25,0x55,0xd9,0xf5,0x13d,0x15d,0x175,0x1d9,0x271,0x2a1,0x2b1,0x2d1,0x331,0x324880,0x34d0c0,0x45124c,0x524880,0x596488,0xa9a480,0x1a70c24,0x1a78e34,0x2480050,0x2882494,0x28a8a2c,0x2c738c0,0x3288880,0x3288884,0x3a98824,0x49,0x65,0x7d,0xc7,0xd1,0xd5,0x121,0x1a5,0x1b5,0x1c3,0x1c9,0x1d1,0x1e9,0x1f1,0x243,0x261,0x2c1,0x349,0x34d050,0x38e480,0x434554,0x49a480,0x659254,0x65b2c0,0x796480,0xa2c34c,0xc34584,0xeaa880,0x1254124,0x1aa8824,0x1aaa880,0x2498450,0x2498688,0x32a8a24,0x3ae78c0]⟩
-def E : Array Nat := #[0xff00ff00ff00ff,0xfcfcfcfcfcfcfcfc,0x3333333333333333,0xcccccccc00000000,0xfafafafafafafafa,0xeeeeeeeeeeeeeeee,0xffff0000ffff,0xfcfc0000fcfc0000,0xcccc0000cccc0000,0xffffffffff00ff00,0x303030303030303,0xf0f00000f0f00000,0xffccffccffccffcc,0xfff0fff0fff0fff0,0xfff0fff0ff00ff00,0xf0f0f0f000000000,0xfffff0f0fffff0f0,0x33333333ffffffff,0xf0f0fffff0f0ffff,0xfafaaaaafafaaaaa,0x3333333300000000,0xaa00aa00aa00aa00,0xffffffffaa00aa00,0xbbbbbbbbbbbbbbbb,0xfcfcfcfccccccccc,0xffffaaaaffffaaaa,0x1111111111111111,0xfcfcf0f0fcfcf0f0,0x303ffff0303ffff,0xf0f0f0f0f0f0f0f,0xfffcfffcfffcfffc,0x3333ffff3333ffff,0xffffffff,0x5555555555555555,0xf000f00ff00ff,0x33003300330033,0xf000f000f000f,0xffffccccffffcccc,0xff00ff0000000000,0xffaaffaaffaaffaa,0xff00ff00000000,0xf0f00000f0f,0x3000300030003,0x3030f0f03030f0f,0xffffaa00ffffaa00,0xf0f0f0f0f0f00000,0xfcfcfcfc00000000,0xcccc0000cccc,0xcccccccccccc0000,0xffff0303ffff0303,0x303ffff00000000,0xffcc0000ffcc0000,0xffff000000000000,0xffff3333ffff3333,0x303030333333333,0xfcfcccccfcfccccc,0xcccccccc88888888,0xeeeeeeeeaaaaaaaa,0xeeeeeeeecccccccc,0xffccff00ffccff00,0xaaffaaffaaffaaff,0xabababababababab,0xffffccccffff0000,0x555500005555,0xbb00bb00bb00bb00,0xfcfcfcfcf0f0f0f0,0xfffcfffcffccffcc,0xfffff0f0ffff0000,0x33003300ff00ff00,0x5050505050505050,0x8888888888888888,0xecececececececec,0xfff0fff000000000,0xfffcfffcff00ff00,0xffffffffffff0000,0xffff00000000,0x505050505050505,0x4444444444444444,0xafafafafafafafaf,0xccccccccffffffff,0xf0f0a0a0f0f0a0a0,0xf0f0fcfcf0f0fcfc,0xfefeaaaafefeaaaa,0xffccffccff00ff00,0xfffffffff0f0f0f0,0x333300003333,0x3030303030303030,0xa0a0a0a0a0a0a0a0,0xaaaaaaaa00000000,0xfafafafaaaaaaaaa,0xfcfcccccf0f00000,0xfefeeeeefefeeeee,0xffffaaaaffff0000,0xffffffffaaaaaaaa,0xffffffffcccccccc,0xeeee0000eeee,0x3000300330033,0x55005500550055,0xff00ffffffffff,0x3330333033303330,0xa8a8a8a8a8a8a8a8,0xcccfcccfcccfcccf,0xccffccff00ff00ff,0xeeccaa00eeccaa00,0xeeeeeeee00000000,0xf3f3f3f3f3f3f3f3,0xfcfcfcfcfcfccccc,0xfff00000fff00000,0xffff1111ffff1111,0xffff3333ffff0000,0xffffcccc00000000,0xffffeeeeffffeeee,0x3300ff003300ff,0xaa00aa00aa00aa,0xcc00cc00cc00cc,0xf0f0f0f00000000,0x333333333333ffff,0xdcdcdcdcdcdcdcdc,0xff00ff00aa00aa00,0xffaaffaaff00ff00,0xfffcff00fffcff00,0xfffcfffccccccccc,0xffffffff00ff00ff,0xf0f0000ffff,0xcccc00000000,0xf000f000f000f0,0xfc00fc00fc00fc,0xf0f0f0fffffffff,0x1111111133333333,0x1111111155555555,0x3333333377777777,0xaaaaeeeeaaaaaaaa,0xcccccccc00cc00cc,0xcccfcccf00000000,0xccfcccfcccfcccfc,0xf0f0f0f0ffffffff,0xf0fcf0fcf0fcf0fc,0xf8f8f8f8f8f8f8f8,0xfcfca8a8fcfca8a8,0xfcfcf0f0cccc0000,0xfefefefefefefefe,0xffccffcc00000000,0xffeeffeeffeeffee,0xfff0fff0fff0ff00,0xfffafffafffafffa,0xfffffffffcfc0000,0xffffffffffff,0x3000300ff00ff,0x3000333333333,0xf000fffffffff,0x33003300ff00ff,0x33ffff0033ffff,0x30303030f0f0f0f,0x3030303ffffffff,0x303333303033333,0x1313131313131313,0xaaaa0000aaaa0000,0xaaaaafafaaaaafaf,0xaaaaffffaaaaffff,0xaaafaaafaaafaaaf,0xbabababababababa,0xbb33bb33bb33bb33,0xcccc8888cccc8888,0xcccfcccfccffccff,0xf0f0f0f0c0c0c0c0,0xf0f0f0f0f000f000,0xfafa0000fafa0000,0xfafafafa00000000,0xfcfcccccfcfc0000,0xfcfcfcfca8a8a8a8,0xfcfcfcfcf8f8f8f8,0xfcfcfcfcfcccfccc,0xfcfcfcfcfcfc0000,0xfcfcfcfcfcfcf0f0,0xfefefefeaaaaaaaa,0xfefefefecccccccc,0xfefefefefafafafa,0xfefefefefcfcfcfc,0xff50ff50ff50ff50,0xfff00000ff000000,0xfff0aaa0fff0aaa0,0xfff0ff00fff0ff00,0xfffc0000fffc0000,0xffff000fffff00ff,0xffffcccccccccccc,0xfffff0f000000000,0xffffffff33333333,0xfffffffff0f00000,0x111100001111,0x333300000000,0x33330000ffff,0x3333ffffffff,0x444400004444,0xfcfc0000fcfc,0xfff00000ff00,0x300ff000300ff,0xf000f000f00ff,0xf00ff000f00ff,0xfffff000fffff,0x55005500ff00ff,0xff00ff55ff55ff,0x101111101011111,0x101555501015555,0x300ff000300ff00,0x303030300000000,0x303030303033333,0x3030f0f3333ffff,0x30333330f0fffff,0x1111111100000000,0x11111111ffffffff,0x113355ff113355ff,0x2222222222222222,0x3030303000000000,0x30303030f0f0f0f0,0x3330333033003300,0x33303330fff0fff0,0x3333333333003300,0x3333333333330000,0xaaaabbbbaaaabbbb,0xaaaaeeeeaaaaeeee,0xaabbaabbaabbaabb,0xaafaaafaaafaaafa,0xab00ab00ab00ab00,0xb0b0b0b0b0b0b0b0,0xbbbbbbbb00000000,0xbbbbbbbbaaaaaaaa,0xbbbbbbbbffffffff,0xc0c0c0c0c0c0c0c0,0xccc0ccc0cc00cc00,0xcccfcccf000f000f,0xcceecceecceeccee,0xe0e0e0e0e0e0e0e0,0xeaeaeaeaeaeaeaea,0xf0fff0ff00ff00ff,0xf3f3f3f333333333,0xfafaf0f0fafaf0f0,0xfafafefefafafefe,0xfbfbbbbbfbfbbbbb,0xff30ff30ff00ff00,0xffccffccffccff00,0xffeeffeeff00ff00,0xfffafffaff00ff00,0xfffcfff0ffccff00,0xfffcfffcfffcff00,0xffff030300000000,0xffff333300000000,0xffff3333ffffffff,0xffffababffffabab,0xffffbbbbffffbbbb,0xfffff0f0f0f0f0f0,0xf0f0f0f0f0f,0xf0fffffffff,0x333333333333,0x545400005454,0x555000005550,0xfcfc00000000,0xfcfc0000cccc,0xfff000000000,0xfff00000fff0,0x30003000300ff,0x3000f003300ff,0x3ffff0003ffff,0x5000500050005,0x5000500ff00ff,0xc000c00cc00cc,0xf000f00000000,0xf555f000f555f,0xfffff00ffffff,0x11001100110011,0x11001100ff00ff,0x33003300000000,0x330033003300ff,0x330033ffffffff,0xaf00af00af00af,0xee00ee00ee00ee,0xf000f000000000,0xfa00fa00fa00fa,0xfc00fc00cc00cc,0xff00ff00aa00aa,0x101010101010101,0x101010103030303,0x101010105050505,0x101010133333333,0x101010155555555,0x3000300ff00ff00,0x303030303030f0f,0x30303030303ffff,0x303030303330333,0x303030307070707,0x303030357575757,0x30333330303ffff,0x303575703035757,0x1010101010101010,0x1110111011101110,0x2323232323232323,0x3330333000000000,0x33303330ff00ff00,0x3333333322222222,0x3333333330303030,0x3333777733337777,0x333f333f33ff33ff,0x88cc88cc88cc88cc,0xa3a3a3a3a3a3a3a3,0xa8fca8fca8fca8fc,0xaa88ffccaa88ffcc,0xaaaafefeaaaafefe,0xaaaafffaaaaafffa,0xaaeeaaeeaaeeaaee,0xab03ab03ab03ab03,0xabababab00000000,0xabababab03030303,0xababababafafafaf,0xababababffffffff,0xbbb0bbb0bb00bb00,0xbbb0bbb0bbb0bbb0,0xbbbabbbabbbabbba,0xcccfcccf00ff00ff,0xcccfcccfffffffff,0xccfcccfccccccccc,0xeeefeeef00000000,0xeeefeeefeeefeeef,0xf0f0fcfc00000000,0xf0f0fcfc0000cccc,0xf0f3f0f3f0f3f0f3,0xf0faf0faf0faf0fa,0xf0fcf0fc00cc00cc,0xf3f3f3f3f0f0f0f0,0xfafafffffafaffff,0xfcfcfcfc00fc00fc,0xfcfcfcfcf0fcf0fc,0xfcff00fffcff00ff,0xfcfffcff00ff00ff,0xff10ff10ff10ff10,0xfff0fffcff00ff00,0xffff000f00000000,0xffff000fffff000f,0xffff000fffffffff,0xffff0101ffff0101,0xffff0303ffff3333,0xffff0303ffffffff,0xffffaaafffffaaaf,0xffffffff03030303]
-def p9u3d0 := pageBank E 12 1 9 #[0x1fb]
-def p9u3d1 := pageBank E 11 15 15 #[p [0x87ec4fd8,0x5fb17f637ee1fd42,0xfa1ef40ee9efd3dd,0xa0ff41faa2fd45f2]]
-def p9u3d2 := pageBank E 10 72 26 #[p [0x30afa81,0x407ea1801fa80007,0xf902117e81445f20,0x237e81845f20027,0x7e88803b92201fe4,0x4045f204117c8084,0x5f222237c8889df2],p [0x1e00ee41,0x3dda1e3a768183d,0xda4f0f7684007fa0,0x401fa8002bfa0201,0xfa81407fa0601fa8,0x31fa0310fe40c0,0x3b9030f7e44007ea],p [0x503de81,0x80f7a1000ee81003,0xba0200ee81403ba0,0x600ee80443b9100f,0x768103dfa003a7e8,0x83dda050f768183,0xdfa0027fe8780f79],p [0x26fe80,0x80deb000dfe84042,0xfa0410be80843fa0,0x447e800a1fa0210,0xbe81442fa8810be8,0x1842fa5010be8400,0xf7a0403de8080f7a],p [0x7,0xeec0033fb00407e8,0x25fa02027ac001,0x17b0005fe8080bdb]]
-def p9u3d3 := pageBank E 9 119 32 #[p [0x13803b9108807e9,0x288807f1011807f9,0x13807e9000037f9,0x3c45b2006445f2,0x8825f1101045e2,0x20457202cc45b2,0x10888dd201d845f2,0x10889de2006045f1],p [0x4007f9001007e9,0x2bf9000807e9,0x1407f9001807e9,0x8817f9101445d2,0x167ba00088dda,0xedfa101845e2,0x89dea000031f9,0x108803b9011803b9],p [0x800c03b9005403b9,0x100c03a9280c03b9,0x6003b9200c3de9,0x543df9000ce9f9,0x100c3dc9280c3dd9,0x300c3de900603df9,0x13c07f9000017f9,0x3c07aa014007e9],p [0x10780399307803b9,0x13c03b9003c07ba,0x6407ea000d01f9,0x82bea0020076a,0x101407ca000c9bf9,0x831ea800c42f9,0x5442f9100c43e9,0x22007f9000025f9],p [0x22003b9014003b9,0x3c3d9a00643dda,0x483df910103dca,0x203d5a10183dca,0x6c3df900089fda,0x20780f7901d00f79,0x30780f79013c0f79,0x207803b901d003b9],p [0x10100f6a002c0f79,0x10140f5a01340f79,0x10180f6a006403ba,0x20003b9004803b9,0x101003aa0020033a,0x2c03b91014039a,0x13403b9101803aa,0x6c03b9100443b9],p [0x1817ea000837ea,0x3c42ba006442fa,0x101042ea002c43f9,0x8a1ea0020427a,0x2c42f9101442da,0x101842ea006c42f9,0x114042ea003c0f3a,0x640f7a02000f79],p [0x47ba,0x6ffa000825ea,0x3b7a001017ea,0x1417da00089bda]]
-def p9u3d4 := pageBank E 8 59 38 #[p [0x40501f,0x240288817d100000,0x896e40011817d900,0x93fe40013817e,0x9000020c7a401118,0x3990007600ee401,0x13803a9000b301ee,0x40111807c9000760,0x1fa40000837e9004,0x22097840106045e1],p [0x41510b,0xa40000825e903203,0xea40105403a980,0xa0300e240106003a,0x9004150f72401060,0x3dc90044f01f2400,0x1017e90000505f6,0x40001817e90000f0,0x1ee40006407e9000,0x20afa4000200769],p [0x11e,0xe40104803a90044d,0xe640106c03a900,0x45000ea4010483dc,0x90041b0f72602078,0x3890101e00c6603,0x7803890044f00e6,0x40000c47b9000001,0xbfe40100c9bc901e,0x310ae40c80c42e9],p [0xdc42f,0x90080b10ba400140,0x17e90041b10ba400,0xdc0f790080b03da,0x4000003b7900a0b0,0x3d64011340f5900c,0xb03da4000dc03b9]]
-def p10u2d0 := pageBank E 12 1 9 #[0x1fa]
-def p10u2d1 := pageBank E 11 30 17 #[p [0x9dfd,0xd7e83bf41bfa16f,0xd147eb93f405fa58,0xfd02fe91ff40dfa0,0x7fc80fe4077207f9],p [0xd7f497fa27f,0xd057e843f4abfa04,0xfd2ffe967f4bdfa0,0xcfd08fe827f44dfa]]
-def p10u2d2 := pageBank E 10 247 26 #[p [0xe01fe43,0x407e91601fe4a007,0xf90201fe40807e95,0x801fe41407f9032b,0xfe400d5f94701fe4,0x1807f90601fa40da,0x9f91801fe40031f9],p [0x1001fe55,0x407f90401fe41007,0xe95f01fe56407f95,0xe01fe40c2bf9000a,0xfe6ec07f90c01fe4,0x4407f90901fa6740,0x7f91a01fe4006df9],p [0x9d00ee46,0x803b9e400ee40803,0xb95800ee41403b90,0x13f6e51c03b90600,0xee404e7b901396e4,0xf403b93501fe52c0,0x7f92701fe42807f9],p [0x600fe40,0x7bf93500ee52c03,0xb91000ee55403b90,0x400ee57c03b95900,0xee57803b90114ee5,0xec03b90c00ee4440,0x3b90900ee49803b9],p [0x4ffe4d,0x403f92700ee42803,0xb91000fe41003f90,0x14fe44403f90900,0xfe46803f90e00ee4,0x3403b91600ee4a00,0x3b90200fe41403f9],p [0xa03fe44,0xff90403fe40099,0xf90c03de4980f791,0xa03de4380ff90d03,0xfe4580ff92803fe4,0x80ff90503fe4002,0x7f90603fe40061f9],p [0x11037e80,0xe1fa0604fa8380d,0xfa0047fe8340dea0,0x747ea340dfa0203,0x7e8080dea05037e8,0x188ff2060dfe4003,0x7f93503de49c0ff9],p [0x53fe81,0x419da0504fe8980b,0xfa1a02fc80123fa0,0xe02f68340bfa0202,0xfe8080bda0223fe8,0x115fa0045768400,0xdfa0034fe8300dfa],p [0x2045e80,0x117a02067689805,0xea1a017e8003ffa0,0x20b7e8a005fa0232,0xfe80817f90005fe4,0x8b1fa00247e8009,0x1ea00547e81409fa],p [0x2804fe80,0xc5f90074fe92c05,0xfa27017e82805fa0,0x217fe8005ffa0208,0x7e95405fa02027e8,0x809ea5f017e808b,0x3fa5e017e80011fa],p [0x3506fe80,0x11dfa0a06ee83421,0xfa0d027a80069fa1,0x106fe8681bfa0012,0x7e4002efa110b7e8,0x242dfa0016de8382,0xdba0d0b6e84451fa],p [0x107e40,0xdffa26087e800ad,0xf900767e800a3fa0,0x51fe80081f93507,0x7e80093fa0a076e8,0x3809fa00367e8381,0x3fa1a077e8004bf9],p [0x1c7e80,0x71ea000a7e80029,0xf2005d7e8444ffa0,0xa08fe84409fa0015,0x7e49c13fa0a04fe8,0x4013fa0404fa8301,0x37a001e6e80039fa],p [0x217e80,0x75fa04097e40025,0xf90052fe800bb7a0,0x3c6e80077fa001d,0xfa800efba001cfe8,0x73ea1006768017,0x8fa0c027e8016dba],p [0x31fe40,0x14dfa00227e8001f,0xfa0f086e8001fba1,0x9087e80033fa002d,0x7e95420fa0a023e8,0x4009fa001ffe9500,0x9ba002a6e90809fa],p [0x1f5fa005cfe8,0x127f900177e8005,0xdda0018fe80063ea]]
-def p10u2d3 := pageBank E 9 762 35 #[p [0x60c00fc2001,0xc7e40000e1fc80,0x3031f90008863f2,0x90c7a40000f9f,0xc8003831f9000686,0x3d2001820ee40000,0x41dc8000831f9000,0x1063d20018707e40,0xa18fc8001831f1],p [0x62380fc2200,0x601fa400d203f486,0x1807e9110300fd2,0x1c0601fa4011e03f,0x4c681807e9050300,0xfd20c032bfa400d4,0x6f48100da9e9000,0x300fd2004101ee40,0x83003f480060aff9],p [0xd0280fd2040,0x501fa4080a03ec81,0x1407c9040195fd2,0x152bfe40006d5f,0xc8280cafd9000100,0xfd200a101fe400d4,0x10fc801a809e9000,0x29abf2044701fa40,0x18fc8101807e9],p [0x1a0100fd2003,0x6017a4003e03f481,0x5807e9280100fd2,0x46501fa408b003f,0x48012007e9005400,0xff20a0401fa4000a,0x15fc8283007d9050,0x480fd2340501fc40,0x6c05fc8701407d9],p [0x4b0100fd24e0,0x201fa4280403f481,0xbc07e9001780fd2,0x41001fa5540403f,0x48116407e95e0100,0xfd204030afa40004,0x15f4dd80807e9000,0x400fd2040801da40,0x1003b48103007c9],p [0x110680fd2340,0xd01fa4002e037c88,0x85807f9090b00fd2,0x2d01de4382c03d,0xc8685807a9000028,0xbf2222801fe4a012,0x3f4800bc07f9020,0x200fd2be0201fa40,0x415fc800200779],p [0x3dbf2003,0x6087e4006c0cbc80,0x12407f90a0700f72,0x1c0401fa4001c15f,0xc8702407e91a0700,0xff20000327e4d41a,0x3f48023807e90a0,0x680f521a1001fa40,0x1a15f4800d007e9],p [0xa00ff2001,0x401fc4017403fc88,0x89c07f90a0880ff2,0x220401fa4002215f,0xc9382407e90a0480,0xfd2200901fa40012,0x15f4860240769001,0xe00f52001c01fa40,0xa203fc8028c07e9],p [0x401855d2004,0xb0abe4002015fc80,0x102af900001bbf2,0x156afe4000147f,0xc80001c5f9000200,0xfd200bb0abe44018,0x3ec802f006f90c0,0x200fd2000c0afe40,0x16c03dc800e007e9],p [0x4aff2140,0x401ba4400803f4aa,0x1007a9002a00f52,0x840401fa4008403f,0x4800e807e9005280,0xff200000afe400ba,0x3bc801e007b9001,0xd80fd2007701ee40,0x7203f48000255f9],p [0x9700772002,0xe01fe4005c03ec80,0xc407e9000036bf2,0xa601fe40000d9f,0xc8011007f9000780,0xff21e1001ee4001e,0x3dc8c84007e9000,0xc80ff2001901fa40,0xb403fc803ac21f9],p [0x6009fb72000,0x189ee4400273dc82,0x4e7a905009cf72,0x8900ee4180273d,0x4804d003b911009c,0xb721201396e40802,0x72dc8051403b9007,0x380772223d00ee42,0x47a01dc810f403b9],p [0x438077200d,0xe00ee4088e01dc80,0x22803b9004500732,0x200600ee400d201d,0xc8601803b9110300,0x772007000ee41812,0x1d4803a003b98d0,0x300772040600ee40,0x80c01d48281803b9],p [0x22c00772004,0x800ee4009001d480,0x2a003b9050200772,0xa700ee4141801c,0xc8282403b9260280,0x772340500ec40003,0x15dc8101403b9020,0x28073208013f6e40,0x314dc82804fd99],p [0x20800772aa0,0x200ee4080801dc81,0x1003a95f0100772,0x45900ee5780401d,0xc8100453b97b0100,0x772000800ee40810,0x19c800200339260,0x100752340200ee40,0x8ca01dc80004ffb9],p [0x7b0880772200,0x900ee4101201d484,0x80453b97b0480772,0x180900ce4003801d,0xc801bc03b9260800,0x77200ec00ee400a2,0x1dc8028c03b9007,0x480772960200ee40,0x85e01dc800bc03b9],p [0x1c80772003,0x900ea4000117dc82,0x452b9004280772,0x8500ea4401801c,0xc802f002b90c0200,0x772003800ee40070,0x1d48005003b9000,0xa0076200ba00ee44,0x40801dc8880453b9],p [0x2200772321,0xee4003201dc80,0x16803b9007504372,0x200400ee4007e01d,0xca101003b9002100,0x772003a00ee400ce,0x4dc80000cfb9005,0x280772005d00ce40,0x7601dc800ec03a9],p [0x202807b2220,0x600fe4181201f487,0x1803b9004780772,0x1a0600ea4080c01f,0x4800447bf900048f,0x7f200021efe401f4,0x1dc802e403b9001,0x700772002e00e640,0x6201dc800c403a9],p [0x111400772500,0x900ee49c0401dc85,0x803b90202007d2,0x214fe4001001f,0xc8002003791a0100,0x7f2001f00ee4082c,0x1dc9400803b91a0,0x2807e2009100ee43,0x80a01cc8681403b9],p [0x24807721c0,0x400ee400d801dc87,0x2403b91a0700772,0x6a0d00ee4011c01d,0xc8684003b90d0200,0x752003400ee4441a,0x1dc8d03403b9000,0xb80572221600ee42,0x42c01dc800b40339],p [0x22007f2000,0xf00ee4003201fc85,0x1002b900020a5f2,0x222700ee4282201d,0xc8881003f900088a,0x7f24e0900ee42812,0x1dc8802403f9040,0x4807d2000914fe40,0x3801fc9a83803b9],p [0xd0301fd2040,0x603fa4002606fc80,0xc1f900080c3f2,0x3efe4001830b,0xc8000861e900028c,0x3f20000297e40000,0x52ec80001b9f9000,0x727ff2000d4ffe40,0x148fc8029803b9],p [0xe0281fb2040,0x503f64004e13fc80,0x2827f90009843b2,0x13027e4001c13e,0xc8003427f9000985,0xbf2002809fe40004,0x13ec8001427d90c0,0x301ef2007003de43,0x80c07fc8023c0ff9],p [0x1781ff2040,0x403fa400044cfc80,0x200f79020601eb2,0x4c0203da4680407b,0xc8007c0ff9020b01,0xff2500203fe40000,0xc2fc8029c0f79050,0x601eb24c0503de46,0x80a07b8802440ff9],p [0x3601ef2340,0xe03de4000103fc9a,0x8340f79004701ff2,0x140d03ee4342007f,0xc868100fe9000693,0x3f2003403de4681a,0x7bc8005c0ef90e0,0xb01f721a1603ee49,0xc0407fc850080ff9],p [0x1f81ef2000,0xa263e4401807ac86,0x100f79001c01ef2,0x3803da4002807b,0xc800500f71003781,0xef24c1003de400a2,0x7bc9a8380f79002,0x481ff2140e03ee43,0x80807fc8003899f9],p [0x606ff2001,0x10dfe400121bf480,0xdbf9000706ff2,0xd0dfa400041bf,0xc8000837e9000286,0xff2001b92fe40030,0x1bf8802e40f79000,0x781ff2000f03ee40,0x3207fc850100ef9],p [0x11a7d4000,0x8037a8081006b500,0x200d6a020601b94,0x70017a8003e06f,0x50000891ea020319,0x7c4040605fa4000c,0xbf4810140dca004,0x686ff204060dfa40,0x201bfc80001a3f9],p [0x34bf2001,0x4037c8000c2afc80,0x17bf90c03026d4,0x3c036a8003806f,0x50001841e90e0302,0x7d4000612fe40001,0xdfc800d00dea110,0x681bd40006127a40,0xd18fc8001817f9],p [0x4016f4000,0x505fe4080a04e500,0x200bda0204016b4,0x802d68980405e,0x50d0080bd2000f81,0x7b4040505f64000a,0xbec8011c17f9000,0x781b740019037a80,0xb406f900001e3ba],p [0x2c7f4004,0x202f68000a3af900,0x1425f9005b01734,0xa0c04d68007805d,0xd000700bda000288,0x3f200052b7e4000a,0x40f8800020ff9003,0x6017b4340e02f480,0xa25ec8001449f9],p [0x337f2015,0x605fe400180bec80,0x6817f900000cbf2,0x3205de4000032b,0xc8005817f9001402,0xff2003e05fe40000,0x3efc8016017f9000,0x273f200484e7a40,0xf2dd0000161fa],p [0x1782ff2040,0x405fa400100bbc80,0xc80579003282ff2,0x21f7e400960bf,0xc8009c17f9000502,0xff2001005fe400aa,0xbfc8001017f9000,0x202fd2005f05fe40,0xb20bfc8017817f9],p [0x1053a4006,0xf017a8000456f480,0x117fa0001147b4,0x1a045e8000440f,0xc800283fba000f81,0x3d400005bde80034,0x1ffd0000057f9000,0xb809f4002d015e80,0x3e16dd00008c5f9],p [0x4013d4000,0x3cee800001dfc80,0xbc117a0204012d4,0x20ede40124083,0xd00020217a000401,0x2d40079044e80070,0x8b50014c117a000,0x4076f200000ede40,0x81804e50000829da],p [0x26bf2000,0xf016e8000412fc85,0x808ea001f80bd4,0xa802026a800043af,0x50101025e9000104,0xbd200000cfe800ba,0x2bd001e005ba000,0x10efd40077016e80,0xaafd0000873ea],p [0x1683674001,0x6126e400502afc80,0xa039fa0014083f2,0x11317e4001262f,0xc800015bfa00010b,0xbb4000218fa80004,0x63fc8012805ba000,0x1013d400024d7e40,0x4add000015ffa],p [0x8893f2001,0xa127e4000144fc80,0x1bbf9000b845f4,0x16157e4002e097,0xd000702dfa00001a,0x3f40016107e4002e,0xe5d070242dba001,0x683a74001612ee40,0x2e0d5d088342dba],p [0x22037f4000,0x21fe8001e0ddd05,0x3408aa000684bd2,0x34027a8000098f,0xc850441bba110681,0x3d4000d157e4001a,0x40fc800d449f9000,0x5093720010127e40,0x824f4800021ff9],p [0xa07027741c0,0x404fa8001c20fc80,0x16bfa0007103f2,0x3512fe4001425d,0xc800104bf9000042,0xbf2000912fe40034,0x25fc80002a1f9000,0x19bf20000507e40,0x1a93fc8000223f9],p [0x2209af4002,0x607ee8004c19f500,0x40adf900002fbf2,0x6dfe400012cf,0xc8000183f9000724,0xff200003d7e80000,0x96fc800001fba0a0,0x701174000e097e40,0xc7fc8012413fa],p [0x1006026b4180,0x404da8007810dd00,0xf009aa00001c772,0x270e7e800141cf,0xd0007009ea000002,0x2f40000167e4004e,0x20fc8002841f9000,0x8083f20004107a40,0x1820bc8000181f9],p [0x2e053e4000,0x7e7e4002263fc85,0x4408fa00088fef4,0x11097e4004e2af,0xc8002855f900020a,0xbf200004f7e40012,0x63fc8003c13fa000,0x7827740000467e82,0x80809750002425e9],p [0x32372000,0x40fe401643bf500,0xed03e9000032772,0x41fe4015639f,0x5000e507e9000783,0x3340019067680000,0x5bfd0003025f9000,0x31b7200004dfe40,0x709bf48005009f2],p [0x225f72000,0x4bee4000899fc80,0x133f9000020bf2,0x54096e4000845d,0xc8010825f9000504,0x9f20010097e40024,0x157c80001eff9000,0x911772000022ee40,0x24d6fc80001c7f9],p [0x2b3f4000,0x3e7e4000023fc80,0x4047b90007ad374,0xf72ee800860fd,0xd0003c47b9000008,0xf72000f0cee80020,0x37fc800646ff9000,0xdff2000f026e80,0x3204f5000017ff9],p [0xfbf,0xc80001fbf9000024,0x374000035fe80120,0x2ecd001ac5dda000,0x1d7f200f018ea80,0x15c31f5000c4ebe9]]
-def p10u2d4 := pageBank E 8 736 42 #[p [0x220d0c,0x7a400003083b9000,0x1120ee400000883,0xb900000270fa4000,0x2031e90004080c5,0xa400002031690004,0xc0c7240003e405e,0x900001f0c7a40010,0x6083a9000041706e,0x400000831e900040,0x50c72400101831e1],p [0x1e0601,0xea402d01807e1000,0xf101ea400a01807,0xe1000ca101f84001,0x10407a90000412be,0xe400003c31b90000,0x190c7a400005031f,0x10018090c5a40000,0xf031a900001c0c7a,0x400702431e900000,0x9dfe40000d031e9],p [0x6c0506,0x564000014c9d9001,0x501da40010142b,0xc900100501f24204,0x14074900100501d,0x25a0101407c1006c,0x202f2400f81407c,0x90000ef01ee40000,0x6407e90000020afa,0x4000020076900040,0x501f2400003cd5b9],p [0x141f01,0xea400007c2be9000,0xb701da400d07c07,0xe9002e0201ba4016,0x8080769003e1601e,0xa400000945e90000,0xf201ee40002c007e,0x90000b101fa40210,0x1407c9000a3a01f8,0x4506024074900780,0x501ea400e01407c9],p [0x7901,0xea40178200769000,0x4080ada404902006,0x6900101001da4000,0x202b6900f20801c,0xa402982007690004,0xc0af2400105007c,0x900041401f040002,0x2c07e900045101f2,0x400d02007690000f,0x6017a40000d81169],p [0xad01,0xfa40010b807c9000,0x26d7a4000009b3,0xe900940201ea4000,0x12807a90000af01f,0xa400780807a900ba,0x201da403c00807a,0x900ee0201ea40002,0xa807e9005e030aba,0x40001b805e900000,0x2717a40000202be9],p [0x2e1101,0xbe400b82406e9003,0x81601fa40001a007,0xe9002e0e01ae4e04,0x85807a9005a0e01c,0xe4000058c9b9002e,0xd01aa510685807a,0x9005a0d01ca40000,0x3545a900501c01fa,0x400012807b900002,0xf0abe40010102ae9],p [0x361c,0x5a40001e807e9000,0xf01ee4a0701006,0xa900920901fa4a07,0x2407a9001c090af,0xa4000028c9b90000,0x947e400000279f,0x900880d01fa40001,0xc07e9001e0d01ea,0x40000d02be928220,0xd01ea40088342be9],p [0xb81401,0xf840003b829f1282,0x20401ba400782407,0xe9001e0901ea4000,0x23007e940180901d,0x240060242b690078,0x1001ea40000f02ba,0x9004e1c01fa40050,0x7007e900001c0afa,0x40000d81fb900003,0x60cfa401b0401959],p [0x6b,0xfe402183c07a9000,0xf6bee400786407,0xa900000f75ee4007,0x81007a90000310ab,0xa400003c2bb90000,0xef0aee40000642be,0x9001e0c01e6400c8,0x3007c900005b01fa,0x40001b8197900280,0x401f840000502bf1],p [0x80a0600,0xe2400321c03a9000,0xcde00ec400051803,0xb901120400ea4002,0xa24039901120600e,0xa400e004e5b90004,0xe700ea400e0f403b,0x900013000ee40002,0x4007b900006b01fa,0x40480b8079900d62,0xe01f240002b007e9],p [0xa013f,0xe640004fc03b9010,0xe0400ea4002a1c03,0x9900320600ea402d,0x1803b100280600e,0xc4c0302403290038,0x600ea40011a403a,0x900100600ea42040,0x18032900100600ca,0x403800803a900044,0x800ea4003004ffa9],p [0x8b00,0xee400d0200339000,0x8013fea40002c003,0xb90000b100ee4021,0x140399000a3a00e,0xc450602403190038,0x500e64004014033,0x9080a0400e240040,0x14039908100500c6,0x4004014031998040,0x500e25a010140391],p [0x43b00,0xea40002a803b9000,0x43900ea420200452,0xa900014900ee4001,0x21403a900100400e,0xa401782003390810,0x400ca4049020023,0x900101000ce40040,0x10032900700800ca,0x4029820033900014,0xb044e403780803a9],p [0xf61c00,0xee40000200339008,0x82600ce401306403,0xa90000ad00ee4001,0xb8039900043100e,0xa400101003a90001,0x4c016e40002bc03b,0x900000233ee401f8,0x803a900043a00ea,0x400119c09a900001,0x900ee402e8080339],p [0x1643b00,0xea40558e403a9029,0x48500ea400016c03,0xb900000c33ee400a,0x1003b100b81400e,0xc40088fc03390000,0x1133ee510200452b,0x900008c00ee44048,0x452a940180900c6,0x4c02024032900380,0x400ea400e00453b9],p [0x5a0200,0xce40360140399681,0xc0500e4400f81403,0x9900380600fa4e03,0x2403a900680600e,0xa510681803a9003e,0x600ea40000707bf,0x900006b00ee40358,0xb80399015c3100ea,0x40000062db900001,0x9756e400c81003a9],p [0xb500,0xee402203403b9000,0x4300ee401a01003,0xa9441a0400ea400b,0x84402b9002e0900a,0xe400e05803b90000,0x6800ee401407003b,0x928040400aa40010,0x1052e9003e0400ea,0x40002dc033900341,0xf00ee400b80802b9],p [0x98,0xfe40002b003b9282,0x20400ae400881052,0xf9001e0900ee4000,0x23003f928080900a,0xa400202452e9004e,0x1c00ee400507003b,0x900380400fa40000,0x7053f900002c00fe,0x1e803b900920,0x900ee4e0202403a9],p [0xf18,0x6e400006461e9000,0xa1fe400000109,0xf100200c18564000,0xe061690000023ef,0xa40000206169000a,0xc1856400101461c,0x9000052087640000,0x14a5d9000052a176,0x40003b4a5d900000,0x26e7a4000001dbf9],p [0x41302,0x72400007c27d9000,0x4130b76401400827,0xd900009109f6400a,0x180f7100680603d,0xa40040180f690818,0x603d240380080f6,0x9003e0603fa40070,0x4c0dd9001a13037a,0x400104c0dc900000,0xc305e4000008c1e9],p [0xf09,0xe6400006427d9001,0x413023e40000fc27,0x7900004909f64005,0x382799001c13027,0x6400503427b9001a,0x130876400684c09e,0x900001709be40070,0x4c2d99001a130b6e,0x401380827d900140,0x209f640000bc27d9],p [0x45103,0xd6400507c0fb9003,0xe0403fa400d07c0f,0x7900002b03fe000b,0x8080ef9003e1603e,0xe400000201f90000,0x1a615e400000265f,0x900d80503d65a070,0x140f5100100503d6,0x66010140f4968040,0x503d4400003c27d9],p [0x99,0xfe400010c0ff9001,0xe0d03ee400503498,0xb900680403da400b,0x8380eb9002e0d03a,0xe4a010100ee9007e,0x203da40040100f6,0x9000008265e42060,0x100f4900041403d6,0x40010500f5100de0,0x203da400022c0f79],p [0x1eb403,0xce402183c0fb9000,0xf61ee400000203,0xf9001e0c03c6400c,0x8300f5900005b03d,0xe400a0100f7100b8,0x1403dc401303c0f3,0x9004c1903da40001,0xe80ff9281c0403ae,0x400503898b90000b,0x503de400000205f9],p [0x93,0x7e40000d037e9002,0x20d0dfa4000009a3,0xe90000080dfa4001,0x2037690000080dd,0xa400103037c90000,0x6d017a400007c37e,0x90004050df240005,0x3437b90000760dfa,0x400028437f100041,0x80df8400000187f9],p [0xc6505,0xf840010187de1000,0x6905fa400601817,0xc900640605da4003,0xf817e1000a0605f,0x2400003c37b90000,0x190dfa400016837f,0x10000140dfc40060,0x24376900003c0dea,0x400007037e900006,0xd065e400702437e9],p [0x220612,0x7a40005480d79000,0x32035e40000187d,0xf1000002697a4000,0x183be90004060ed,0xa40040183b690000,0x60eda40010500dc,0x20000025efa40000,0x1857e90000024e7a,0x4004018176900640,0x2035a400012017e9],p [0x4051f,0x74400281017c9003,0x40505f4401901417,0x59000a3e05f44000,0x1847b90000061bf,0xa40000021db90000,0x638ea400001859e,0x9001806105a40070,0x1841e9000c0912fa,0x400000283f900000,0x64c7a400681855e9],p [0x1c0520,0x74400d0144bd1000,0x5337640000143b,0x790004051d708001,0x1425c90000050ef,0x640010143b5900a6,0x802d480040143b5,0x90000050ed640010,0x14adc90004052074,0x400001457d900100,0x505d640190080b59],p [0x2d05,0xde40000026bf9000,0xdf05ee40000026d,0xf90000007c7e4000,0x25ff9000000846,0xe400000237f90000,0x8d7e400001533d,0x9000005417c40000,0x158d9900000538ee,0x400001459d9000a0,0xc105640000158fd9],p [0x9b,0xfe40001dc17b9000,0x3905fa400012d9a,0xf900000405fa4006,0x1017c900001405f,0x6400005017d10000,0x5105f64000001ebf,0x900001a195e40190,0x1017690000327ade,0x40000c809790000f,0x8195e400005c16f9],p [0x2d0f,0xce800005857b9000,0x4a05ee400401017,0x69006402025a4000,0x207d790000026fe,0xe40000b817d90000,0x3105fa400003c17b,0x900140405ba402a0,0x1017a900003a05fa,0x4000174177900007,0x805ee40000ec17e9],p [0x260,0x7a40000097de9000,0x26dfa400000249,0xf900001a0ede4000,0x2081790000007f7,0xe400000983e90014,0x1f022a800007c25e,0x9000000835e40000,0x7c81f900000a15ee,0x400001057e900001,0xa15fe400005c3eba],p [0x10040e,0xda40000206779000,0x8199e40001e43b,0x39000008664e4000,0xe03b690000530ed,0xe40000403b790000,0x40eda4000074677,0x900001d199e40000,0x75993900001d185a,0x400103025c900041,0x40270802e00829c2],p [0x241,0xfa400002025e9000,0x626e40000103b,0xe900004a044e8000,0x213579000408095,0xa40000bc3b790004,0x40eda400003c113,0xa0000a9045a80000,0x202569000008624e,0x4000021376900000,0x865de40002483a79],p [0x222,0xee40000097fe9000,0x4044bea400000905,0xe900a802096a4001,0x108ba9001402093,0xa40010482ae90000,0xf7017a40010488ba,0x900000271fa40000,0x6ff9000002646e,0x400000903e900000,0x264ee400000245f9],p [0x1712,0x2e400885849b9000,0x2d124e40000a059,0xf900001c317e4000,0x1e9ba0000008ff,0xe4000008ebe90000,0x24a6e400000825e,0x90000028eee40000,0x129b90000008e7e,0x4000002a9f900000,0x9cfe400000847b9],p [0x2415,0x7e0000069bbf1000,0x17153e400005c38,0xfa000016167e4000,0x1a7f9000017103,0xe400b83812ba0000,0xe346e800705841b,0x900001712ae40048,0x584bb900002d12ce,0x40001982db9002e1,0x106ae800685855b9],p [0xaa,0xfe4000034f9f9000,0x30fe400003447,0xb900140d092a4000,0xd025e90000044c7,0xa400883425e90014,0xd156e400681055e,0x900000d4f7e40001,0x1049f900000f126e,0x400501048a900141,0x1126e400881049e9],p [0x281c0404,0xaa800702425e9000,0x49107e400503841,0xb9001c04107a4000,0x217f90000007ff,0xe40050104ab90000,0x737e40050244bb,0x900080912fa40000,0x804bf8000000a7fe,0x4000028cdb900000,0x437e400002541f9],p [0xf10,0x7e400003c41b9001,0x404103a400803041,0x59001804105a4000,0x98f97900002611e,0xe400003cadb90000,0x192b7a40000012bf,0x9000000a8fe40000,0x27df900000011ee,0x400503824b900000,0x6c7e40000252df9],p [0x67,0xfe400502424e9001,0xe0c04c6800016c13,0x6a001809095a4000,0x1e7ba00003c096,0xa4000040e3b90000,0x438ea4000070c7f,0x900141c023a80000,0x7025e90000000ede,0x400009c59f900000,0xa167e400001059e9],p [0xb240,0xfa40000e643e9000,0xab41fa400003047,0x9900000c1bf64000,0x1a1f900000c22e,0xe400005025f10000,0x14657c400504424f,0x900001122ee40050,0x1054f900003f155e,0x400002447f9001e0,0x911ee400002447b9],p [0xe511,0xee400010c47b9000,0xf526e40002e047,0xb900002384ee4000,0x29047b900001911e,0xe400003c6fb90000,0xa9fe400001047b,0x90000041bfa40000,0x271f900000f096e,0x400006425e900004,0x56b6e40000ee33e9],p [0x62,0xee40000019df9000,0x2e62e640000b99d,0xd9000031886a4000,0xc63de90000f03ae,0xa40002b8ebe90000,0x907e400000171f,0x9000000527e40000,0x3e19b900000f96ee,0x400003cc3b90000b,0x411ee40002e01fb9]]
-def p10u2d5 := pageBank E 7 135 43 #[p [0x2e0e0480d520,0x1c6801ea400002e,0x645c80000b4c9392,0xe110680d520000f4,0x1ea401281003948,0x78200729006e01,0x32920004140af04,0x9dc14e0800b87,0xc06a9002d0f80e53,0x4c100501d0400000,0x13adc800105031c1],p [0xa16007700,0x2c14fe0005c38,0x15c800b0b003b80,0x1e8b3f000b609,0xca4e0100229548,0x54820032904051d,0x7034c100500c44,0xdc14b88f0602,0x4070900007980f52,0x6c0f0646400d83,0x20ca4800b87006e9],p [0x3f0104e920,0x141f09e64000026,0x2bec000b80826d90,0x1f0985b32082806,0x3d0400002860b88,0x1030c149000f06,0xc23200320c18524,0x484f0800003,0xca5990000a714b32,0xcf00fe050700,0x80154800e01052e9],p [0x20a06f820,0xda0206524003cc2,0x7dc00002540ff80,0x3081ff0082804,0x3d06e0082807a08,0x50ac0fb800170f,0x81d72002c2b03ee0,0x10c1e13cc80001e,0x827d9140e0981132,0x4309f64005c1,0xc134c800b83426b9],p [0x168ae720,0x280405f04017028,0xbe0800101505c10,0x802b2ea2001005,0x19964014c0a1da88,0x28746659000802,0x8faa2000a3a05f04,0x1407c800401,0x8666900060e8ccd2,0x10061f58400500,0xc0be080001b42971],p [0x4252720,0x4a0ece4000010,0x239c800002247690,0x54876d2001004,0x199a40020667d348,0x3c3b3900040e,0x8ccd2003a333e9a4,0x82812e0800105,0x195c1000a0f84952,0x140415aa400005,0x640fc000005c56b9],p [0x121f3f00,0x1424156e000013c,0x24fc000005c58f90,0x734f72002e0e,0x102e4005c12255c8,0x1a04bb9001610,0x9770000017332e4,0x5a669c800b83,0x454b900170889172,0x2c24156e000005,0x862fc000000209b9],p [0xa0e049d20,0x2c31fe0002808,0x2c74800008047f80,0xf1008f70001e0c,0x104640000b620b48,0x29b0b9140e04,0x849520000204b7e0,0x5038082054800002,0x9ccb914040489552,0x142012ee000001,0x4865c800028041f8],p [0xf432e4,0x10c235c800000,0x27bb90000004a772,0x180911c6400001,0x2d0b480000020bb9]]
-def p10u2d6 := pageBank E 6 15 35 #[p [0x2e2,0x12ae05c482a5c04,0x2106661840e8ccc2,0xda020a5045c56075,0xc0784cc3980009a5,0x7b0001330f602826,0x2bcc0b87c2699130,0xb0af300414305045,0xc58015c370082941]]
-def p10u2d7 := pageBank E 5 1 32 #[0xb84c5698]
+theorem fh {pds syms next split ebits emask s code rest} (hv:c4.g5 pds) (hnd_s:b2 s.words=true) (past:∀ i t,next i=some t->¬c2 full b4 t) (hnd:y1 b4 s=false) (ok:j8 c4.c5 pds syms next split ebits emask (df.k5 s) code=some rest):¬c2 full b4 s:=by
+ intro run
+ rcases df.hg run with terminal | ⟨t,mem,r⟩
+ · rw [terminal] at hnd; cases hnd
+ · exact cf hv (df.s9 hnd_s) past ok t mem r
+end g1
+namespace g1
+open c3
+def jj (dictionary:T8):Nat->Nat->List Nat
+ | 0,_=>[]
+ | k+1,v=>match Nat.beq v 0 with | true=>[] | false=>T8.get dictionary (Nat.sub (Nat.land v 511) 1) :: jj dictionary k (Nat.shiftRight v 9)
+def db:List Nat->List Nat->List Nat
+ | [],acc=>acc
+ | w :: ws,acc=>m1 w (db ws acc)
+def fq (dict:T8) (total code:Nat):State :=
+ let u:=Nat.land code 7;let xs:=c8 h4 (Nat.land (Nat.shiftRight code 3) 63)++jj dict 4 (Nat.shiftRight code 9)
+ ⟨db xs [],Nat.sub total u,u⟩
+def l2 (bank:Nat->Option State) (first len:Nat) :=
+ ∀ i,first<=i->i < first+len->∀ t,bank i=some t->¬c2 full b4 t
+theorem A {bank start a b} (x:l2 bank start a) (y:l2 bank (start+a) b):l2 bank start (a+b):=by
+ intro i lo hi
+ by_cases cut:i < start+a
+ · exact x i lo cut
+ · exact y i (by omega) (by omega)
+theorem jc (_i:Nat) (_t:State) (h:(none:Option State)=some _t):¬c2 full b4 _t:=by contradiction
+end g1
+namespace g1
+open c3 b7
+def jh (pages:T8) (width i:Nat) :=
+ let word:=T8.get pages (Nat.shiftRight i 4)
+ Nat.land (Nat.shiftRight word (Nat.mul width (Nat.land i 15))) (Nat.sub (Nat.shiftLeft 1 width) 1)
+def f4 (dict:T8) (total n width:Nat) (pages:T8) (i:Nat):Option State :=
+ match Nat.blt i n with | true=>some (fq dict total (jh pages width i)) | false=>none
+def x1 (pt:Nat) (syms:T8) (bank next:Nat->Option State) (split ebits emask:Nat):Nat->Nat->Nat->Bool
+ | _,0,_=>true
+ | start,len+1,code =>
+  match bank start with
+  | none=>false
+  | some s =>
+   match y1 b4 s with
+   | true=>false
+   | false =>
+    match b2 s.words with
+    | false=>false
+    | true =>
+     match j8 pt (c4.c7 s.words) syms next split ebits emask (df.k5 s) code with
+     | none=>false
+     | some rest=>x1 pt syms bank next split ebits emask (start+1) len rest
+def p0 (book:fz) (bank next:Nat->Option State) (split ebits:Nat) (start len code:Nat):Bool :=
+ x1 c4.c5 book.symbols bank next split ebits (Nat.sub (Nat.shiftLeft 1 ebits) 1) start len code
+theorem fc {syms bank next split ebits emask len start code} (later:∀ i t,next i=some t->¬c2 full b4 t) (pass:x1 c4.c5 syms bank next split ebits emask start len code=true):l2 bank start len:=by
+ induction len generalizing start code with
+ | zero=>intro i lo hi; omega
+ | succ n ih =>
+  simp only [x1] at pass
+  cases e:bank start with
+  | none=>simp [e] at pass
+  | some t =>
+   rw [e] at pass;dsimp only at pass
+   cases hnd:y1 b4 t with
+   | true=>simp [hnd] at pass
+   | false =>
+    rw [hnd] at pass;dsimp only at pass
+    cases hord:b2 t.words with
+    | false=>simp [hord] at pass
+    | true =>
+     rw [hord] at pass;dsimp only at pass
+     cases he:j8 c4.c5 (c4.c7 t.words) syms next split ebits emask (df.k5 t) code with
+     | none=>simp [he] at pass
+     | some rest =>
+      rw [he] at pass;dsimp only at pass;intro i lo hi z get
+      by_cases eq:i=start
+      · subst i
+        rw [e] at get;exact Option.some.inj get▸fh (c4.cg t.words) hord later hnd he
+      · exact ih pass _ (by omega) (by omega) _ get
+theorem f7 {book bank next split ebits len start code} (later:∀ i t,next i=some t->¬c2 full b4 t) (pass:p0 book bank next split ebits start len code=true):l2 bank start len :=
+ fc later pass
+theorem f6 {dict total n width pages} (safe:l2 (f4 dict total n width pages) 0 n):∀ i t,f4 dict total n width pages i=some t->¬c2 full b4 t:=by
+ intro i t get
+ cases h:Nat.blt i n with
+ | true =>
+  have hlt:=y3 h
+  exact safe i (by omega) (by omega) _ get
+ | false=>simp [f4,h] at get
+end g1
+end jn
+open jn jn.c3 jn.g1
+namespace w3
+abbrev f8 (a b c d e g h i:Nat):T8:=N (L a) (L b) (L c) (L d) (L e) (L g) (L h) (L i)
+abbrev q (w:List Nat):T8:=L (p w)
+abbrev q8 (a b c d e g h i:List Nat):T8:=N (q a) (q b) (q c) (q d) (q e) (q g) (q h) (q i)
+def B:fz:=⟨[],(N (N (f8 0x83 0x328a480 0x259 0x1e9 0 0 0 0) (f8 0x13 0x301 0x111 0 0 0 0 0) (f8 0x4d 0x181 0x584124 0 0 0 0 0) (f8 0x289 0x34d250 0x79 0 0 0 0 0) (f8 0x191 0x1b9 0x19d 0 0 0 0 0) (f8 0xb3 0x179 0x2d1 0 0 0 0 0) (f8 0x115 0x269 0x49 0 0 0 0 0) (f8 0x135 0x57 0x121 0 0 0 0 0)) (N (f8 0x43 0x1b 0x2cb8e2c 0x1f1 0 0 0 0) (f8 0x93 0x6d 0x133 0 0 0 0 0) (f8 0x123 0x245 0x1154594 0 0 0 0 0) (f8 0x1d 0xb 0x97 0 0 0 0 0) (f8 0x309 0x215 0x1ad 0 0 0 0 0) (f8 0x205 0x1a9 0x331 0 0 0 0 0) (f8 0x38c1050 0x32ca24 0x5d 0 0 0 0 0) (f8 0x47 0x87 0x13d 0 0 0 0 0)) (N (f8 0x103 0x159 0x3aa8a24 0x223 0 0 0 0) (f8 0x10d 0x1a1 0x1b1 0 0 0 0 0) (f8 0x38c3288 0x31 0x24828a8 0 0 0 0 0) (f8 0x145 0x105 0xa7 0 0 0 0 0) (f8 0x2b 0x239 0x1d9 0 0 0 0 0) (f8 0x219 0x225 0x65924c 0 0 0 0 0) (f8 0x165 0x2484124 0x65 0 0 0 0 0) (f8 0x169 0x8b 0x175 0 0 0 0 0)) (N (f8 0x63 0x534c70 0x59 0x261 0 0 0 0) (f8 0xd 0x291 0x221 0 0 0 0 0) (f8 0x73 0x12d 0x2882498 0 0 0 0 0) (f8 0xe3 0x411 0xab 0 0 0 0 0) (f8 0x4b 0x329 0x231 0 0 0 0 0) (f8 0x3aa8a2c 0x32caa8 0x2498658 0 0 0 0 0) (f8 0x183 0xb1 0x7d 0 0 0 0 0) (f8 0x249 0x91 0x1a5 0 0 0 0 0)) (N (f8 0x23 0x114c32c 0x67 0x2c1 0 0 0 0) (f8 0x189 0x305 0x299 0 0 0 0 0) (f8 0x311 0x125 0xf 0 0 0 0 0) (f8 0x5b 0x89 0xcb 0 0 0 0 0) (f8 0x285 0xa9 0x251 0 0 0 0 0) (f8 0x139 0x2d 0x15 0 0 0 0 0) (f8 0x99 0xc5 0xd1 0 0 0 0 0) (f8 0x211 0xb9 0x1b5 0 0 0 0 0)) (N (f8 0x3aaa880 0x1154534 0x85 0x349 0 0 0 0) (f8 0xa3 0x19 0x2a9 0 0 0 0 0) (f8 0x53 0x229 0x35 0 0 0 0 0) (f8 0x199 0x11d 0x113 0 0 0 0 0) (f8 0x14d 0xc9 0x271 0 0 0 0 0) (f8 0x596480 0x37 0x25 0 0 0 0 0) (f8 0x409 0xdd 0xd5 0 0 0 0 0) (f8 0x109 0xbd 0x1c3 0 0 0 0 0)) (N (f8 0x33 0x9d 0xa5 0 0 0 0 0) (f8 0x2cf38c0 0x95 0x351 0 0 0 0 0) (f8 0x7 0xcd 0x39 0 0 0 0 0) (f8 0x203 0x2c9 0x15d 0 0 0 0 0) (f8 0x8d 0xd3 0x2a1 0 0 0 0 0) (f8 0x185 0x129 0x29 0 0 0 0 0) (f8 0xad 0x319 0xd9 0 0 0 0 0) (f8 0x3d 0x131 0x1c9 0 0 0 0 0)) (N (f8 0xc3 0x18d 0xf9 0 0 0 0 0) (f8 0x209 0x163 0x34d150 0 0 0 0 0) (f8 0x143 0x155 0x75 0 0 0 0 0) (f8 0x27 0xb5 0x161 0 0 0 0 0) (f8 0x119 0x171 0x2b1 0 0 0 0 0) (f8 0x149 0x151 0x3b 0 0 0 0 0) (f8 0x20d 0x11cf288 0xf5 0 0 0 0 0) (f8 0x17 0x195 0x1d1 0 0 0 0 0)))⟩
+def E:T8:=(N (N (f8 0xff00ff00ff00ff 0xbb00bb00bb00bb00 0x1111111133333333 0x444400004444 0xfcfc0000cccc 0xeeefeeefeeefeeef 0 0) (f8 0xcccc0000cccc0000 0xfff0fff000000000 0xf0fcf0fcf0fcf0fc 0xff00ff55ff55ff 0xc000c00cc00cc 0xfcfcfcfc00fc00fc 0 0) (f8 0xfffff0f0fffff0f0 0xf0f0a0a0f0f0a0a0 0xfffafffafffafffa 0x1111111100000000 0x330033ffffffff 0xffff000fffffffff 0 0) (f8 0xfcfcfcfccccccccc 0xaaaaaaaa00000000 0x30303030f0f0f0f 0x3333333333003300 0x101010103030303 0 0 0) (f8 0xffffffff 0x3000300330033 0xbabababababababa 0xbbbbbbbb00000000 0x303030307070707 0 0 0) (f8 0xff00ff00000000 0xeeeeeeee00000000 0xfcfcccccfcfc0000 0xeaeaeaeaeaeaeaea 0x33303330ff00ff00 0 0 0) (f8 0xcccccccccccc0000 0x3300ff003300ff 0xfefefefefafafafa 0xffeeffeeff00ff00 0xaa88ffccaa88ffcc 0 0 0) (f8 0xcccccccc88888888 0xfffcff00fffcff00 0xffffcccccccccccc 0xffffbbbbffffbbbb 0xababababffffffff 0 0 0)) (N (f8 0xfcfcfcfcfcfcfcfc 0xfcfcfcfcf0f0f0f0 0x1111111155555555 0xfcfc0000fcfc 0xfff000000000 0xf0f0fcfc00000000 0 0) (f8 0xffffffffff00ff00 0xfffcfffcff00ff00 0xf8f8f8f8f8f8f8f8 0x101111101011111 0xf000f00000000 0xfcfcfcfcf0fcf0fc 0 0) (f8 0x33333333ffffffff 0xf0f0fcfcf0f0fcfc 0xfffffffffcfc0000 0x11111111ffffffff 0xaf00af00af00af 0xffff0101ffff0101 0 0) (f8 0xffffaaaaffffaaaa 0xfafafafaaaaaaaaa 0x3030303ffffffff 0x3333333333330000 0x101010105050505 0 0 0) (f8 0x5555555555555555 0x55005500550055 0xbb33bb33bb33bb33 0xbbbbbbbbaaaaaaaa 0x303030357575757 0 0 0) (f8 0xf0f00000f0f 0xf3f3f3f3f3f3f3f3 0xfcfcfcfca8a8a8a8 0xf0fff0ff00ff00ff 0x3333333322222222 0 0 0) (f8 0xffff0303ffff0303 0xaa00aa00aa00aa 0xfefefefefcfcfcfc 0xfffafffaff00ff00 0xaaaafefeaaaafefe 0 0 0) (f8 0xeeeeeeeeaaaaaaaa 0xfffcfffccccccccc 0xfffff0f000000000 0xfffff0f0f0f0f0f0 0xbbb0bbb0bb00bb00 0 0 0)) (N (f8 0x3333333333333333 0xfffcfffcffccffcc 0x3333333377777777 0xfff00000ff00 0xfff00000fff0 0xf0f0fcfc0000cccc 0 0) (f8 0x303030303030303 0xffffffffffff0000 0xfcfca8a8fcfca8a8 0x101555501015555 0xf555f000f555f 0xfcff00fffcff00ff 0 0) (f8 0xf0f0fffff0f0ffff 0xfefeaaaafefeaaaa 0xffffffffffff 0x113355ff113355ff 0xee00ee00ee00ee 0xffff0303ffff3333 0 0) (f8 0x1111111111111111 0xfcfcccccf0f00000 0x303333303033333 0xaaaabbbbaaaabbbb 0x101010133333333 0 0 0) (f8 0xf000f00ff00ff 0xff00ffffffffff 0xcccc8888cccc8888 0xbbbbbbbbffffffff 0x30333330303ffff 0 0 0) (f8 0x3000300030003 0xfcfcfcfcfcfccccc 0xfcfcfcfcf8f8f8f8 0xf3f3f3f333333333 0x3333333330303030 0 0 0) (f8 0x303ffff00000000 0xcc00cc00cc00cc 0xff50ff50ff50ff50 0xfffcfff0ffccff00 0xaaaafffaaaaafffa 0 0 0) (f8 0xeeeeeeeecccccccc 0xffffffff00ff00ff 0xffffffff33333333 0xf0f0f0f0f0f 0xbbb0bbb0bbb0bbb0 0 0 0)) (N (f8 0xcccccccc00000000 0xfffff0f0ffff0000 0xaaaaeeeeaaaaaaaa 0x300ff000300ff 0x30003000300ff 0xf0f3f0f3f0f3f0f3 0 0) (f8 0xf0f00000f0f00000 0xffff00000000 0xfcfcf0f0cccc0000 0x300ff000300ff00 0xfffff00ffffff 0xfcfffcff00ff00ff 0 0) (f8 0xfafaaaaafafaaaaa 0xffccffccff00ff00 0x3000300ff00ff 0x2222222222222222 0xf000f000000000 0xffff0303ffffffff 0 0) (f8 0xfcfcf0f0fcfcf0f0 0xfefeeeeefefeeeee 0x1313131313131313 0xaaaaeeeeaaaaeeee 0x101010155555555 0 0 0) (f8 0x33003300330033 0x3330333033303330 0xcccfcccfccffccff 0xc0c0c0c0c0c0c0c0 0x303575703035757 0 0 0) (f8 0x3030f0f03030f0f 0xfff00000fff00000 0xfcfcfcfcfcccfccc 0xfafaf0f0fafaf0f0 0x3333777733337777 0 0 0) (f8 0xffcc0000ffcc0000 0xf0f0f0f00000000 0xfff00000ff000000 0xfffcfffcfffcff00 0xaaeeaaeeaaeeaaee 0 0 0) (f8 0xffccff00ffccff00 0xf0f0000ffff 0xfffffffff0f00000 0xf0fffffffff 0xbbbabbbabbbabbba 0 0 0)) (N (f8 0xfafafafafafafafa 0x33003300ff00ff00 0xcccccccc00cc00cc 0xf000f000f00ff 0x3000f003300ff 0xf0faf0faf0faf0fa 0 0) (f8 0xffccffccffccffcc 0x505050505050505 0xfefefefefefefefe 0x303030300000000 0x11001100110011 0xff10ff10ff10ff10 0 0) (f8 0x3333333300000000 0xfffffffff0f0f0f0 0x3000333333333 0x3030303000000000 0xfa00fa00fa00fa 0xffffaaafffffaaaf 0 0) (f8 0x303ffff0303ffff 0xffffaaaaffff0000 0xaaaa0000aaaa0000 0xaabbaabbaabbaabb 0x3000300ff00ff00 0 0 0) (f8 0xf000f000f000f 0xa8a8a8a8a8a8a8a8 0xf0f0f0f0c0c0c0c0 0xccc0ccc0cc00cc00 0x1010101010101010 0 0 0) (f8 0xffffaa00ffffaa00 0xffff1111ffff1111 0xfcfcfcfcfcfc0000 0xfafafefefafafefe 0x333f333f33ff33ff 0 0 0) (f8 0xffff000000000000 0x333333333333ffff 0xfff0aaa0fff0aaa0 0xffff030300000000 0xab03ab03ab03ab03 0 0 0) (f8 0xaaffaaffaaffaaff 0xcccc00000000 0x111100001111 0x333333333333 0xcccfcccf00ff00ff 0 0 0)) (N (f8 0xeeeeeeeeeeeeeeee 0x5050505050505050 0xcccfcccf00000000 0xf00ff000f00ff 0x3ffff0003ffff 0xf0fcf0fc00cc00cc 0 0) (f8 0xfff0fff0fff0fff0 0x4444444444444444 0xffccffcc00000000 0x303030303033333 0x11001100ff00ff 0xfff0fffcff00ff00 0 0) (f8 0xaa00aa00aa00aa00 0x333300003333 0xf000fffffffff 0x30303030f0f0f0f0 0xfc00fc00cc00cc 0xffffffff03030303 0 0) (f8 0xf0f0f0f0f0f0f0f 0xffffffffaaaaaaaa 0xaaaaafafaaaaafaf 0xaafaaafaaafaaafa 0x303030303030f0f 0 0 0) (f8 0xffffccccffffcccc 0xcccfcccfcccfcccf 0xf0f0f0f0f000f000 0xcccfcccf000f000f 0x1110111011101110 0 0 0) (f8 0xf0f0f0f0f0f00000 0xffff3333ffff0000 0xfcfcfcfcfcfcf0f0 0xfbfbbbbbfbfbbbbb 0x88cc88cc88cc88cc 0 0 0) (f8 0xffff3333ffff3333 0xdcdcdcdcdcdcdcdc 0xfff0ff00fff0ff00 0xffff333300000000 0xabababab00000000 0 0 0) (f8 0xabababababababab 0xf000f000f000f0 0x333300000000 0x545400005454 0xcccfcccfffffffff 0 0 0)) (N (f8 0xffff0000ffff 0x8888888888888888 0xccfcccfcccfcccfc 0xfffff000fffff 0x5000500050005 0xf3f3f3f3f0f0f0f0 0 0) (f8 0xfff0fff0ff00ff00 0xafafafafafafafaf 0xffeeffeeffeeffee 0x3030f0f3333ffff 0x33003300000000 0xffff000f00000000 0 0) (f8 0xffffffffaa00aa00 0x3030303030303030 0x33003300ff00ff 0x3330333033003300 0xff00ff00aa00aa 0 0 0) (f8 0xfffcfffcfffcfffc 0xffffffffcccccccc 0xaaaaffffaaaaffff 0xab00ab00ab00ab00 0x30303030303ffff 0 0 0) (f8 0xff00ff0000000000 0xccffccff00ff00ff 0xfafa0000fafa0000 0xcceecceecceeccee 0x2323232323232323 0 0 0) (f8 0xfcfcfcfc00000000 0xffffcccc00000000 0xfefefefeaaaaaaaa 0xff30ff30ff00ff00 0xa3a3a3a3a3a3a3a3 0 0 0) (f8 0x303030333333333 0xff00ff00aa00aa00 0xfffc0000fffc0000 0xffff3333ffffffff 0xabababab03030303 0 0 0) (f8 0xffffccccffff0000 0xfc00fc00fc00fc 0x33330000ffff 0x555000005550 0xccfcccfccccccccc 0 0 0)) (N (f8 0xfcfc0000fcfc0000 0xecececececececec 0xf0f0f0f0ffffffff 0x55005500ff00ff 0x5000500ff00ff 0xfafafffffafaffff 0 0) (f8 0xf0f0f0f000000000 0xccccccccffffffff 0xfff0fff0fff0ff00 0x30333330f0fffff 0x330033003300ff 0xffff000fffff000f 0 0) (f8 0xbbbbbbbbbbbbbbbb 0xa0a0a0a0a0a0a0a0 0x33ffff0033ffff 0x33303330fff0fff0 0x101010101010101 0 0 0) (f8 0x3333ffff3333ffff 0xeeee0000eeee 0xaaafaaafaaafaaaf 0xb0b0b0b0b0b0b0b0 0x303030303330333 0 0 0) (f8 0xffaaffaaffaaffaa 0xeeccaa00eeccaa00 0xfafafafa00000000 0xe0e0e0e0e0e0e0e0 0x3330333000000000 0 0 0) (f8 0xcccc0000cccc 0xffffeeeeffffeeee 0xfefefefecccccccc 0xffccffccffccff00 0xa8fca8fca8fca8fc 0 0 0) (f8 0xfcfcccccfcfccccc 0xffaaffaaff00ff00 0xffff000fffff00ff 0xffffababffffabab 0xababababafafafaf 0 0 0) (f8 0x555500005555 0xf0f0f0fffffffff 0x3333ffffffff 0xfcfc00000000 0xeeefeeef00000000 0 0 0)))
+def p9u3d0:=f4 E 12 1 9 (L 0x1fb)
+def p9u3d1:=f4 E 11 15 15 (q [0x87ec4fd8,0x5fb17f637ee1fd42,0xfa1ef40ee9efd3dd,0xa0ff41faa2fd45f2])
+def p9u3d2:=f4 E 10 72 26 (N (q [0x30afa81,0x407ea1801fa80007,0xf902117e81445f20,0x237e81845f20027,0x7e88803b92201fe4,0x4045f204117c8084,0x5f222237c8889df2]) (q [0x1e00ee41,0x3dda1e3a768183d,0xda4f0f7684007fa0,0x401fa8002bfa0201,0xfa81407fa0601fa8,0x31fa0310fe40c0,0x3b9030f7e44007ea]) (q [0x503de81,0x80f7a1000ee81003,0xba0200ee81403ba0,0x600ee80443b9100f,0x768103dfa003a7e8,0x83dda050f768183,0xdfa0027fe8780f79]) (q [0x26fe80,0x80deb000dfe84042,0xfa0410be80843fa0,0x447e800a1fa0210,0xbe81442fa8810be8,0x1842fa5010be8400,0xf7a0403de8080f7a]) (q [0x7,0xeec0033fb00407e8,0x25fa02027ac001,0x17b0005fe8080bdb]) Z Z Z)
+def p9u3d3:=f4 E 9 119 32 (q8 [0x13803b9108807e9,0x288807f1011807f9,0x13807e9000037f9,0x3c45b2006445f2,0x8825f1101045e2,0x20457202cc45b2,0x10888dd201d845f2,0x10889de2006045f1] [0x4007f9001007e9,0x2bf9000807e9,0x1407f9001807e9,0x8817f9101445d2,0x167ba00088dda,0xedfa101845e2,0x89dea000031f9,0x108803b9011803b9] [0x800c03b9005403b9,0x100c03a9280c03b9,0x6003b9200c3de9,0x543df9000ce9f9,0x100c3dc9280c3dd9,0x300c3de900603df9,0x13c07f9000017f9,0x3c07aa014007e9] [0x10780399307803b9,0x13c03b9003c07ba,0x6407ea000d01f9,0x82bea0020076a,0x101407ca000c9bf9,0x831ea800c42f9,0x5442f9100c43e9,0x22007f9000025f9] [0x22003b9014003b9,0x3c3d9a00643dda,0x483df910103dca,0x203d5a10183dca,0x6c3df900089fda,0x20780f7901d00f79,0x30780f79013c0f79,0x207803b901d003b9] [0x10100f6a002c0f79,0x10140f5a01340f79,0x10180f6a006403ba,0x20003b9004803b9,0x101003aa0020033a,0x2c03b91014039a,0x13403b9101803aa,0x6c03b9100443b9] [0x1817ea000837ea,0x3c42ba006442fa,0x101042ea002c43f9,0x8a1ea0020427a,0x2c42f9101442da,0x101842ea006c42f9,0x114042ea003c0f3a,0x640f7a02000f79] [0x47ba,0x6ffa000825ea,0x3b7a001017ea,0x1417da00089bda])
+def p9u3d4:=f4 E 8 59 38 (N (q [0x40501f,0x240288817d100000,0x896e40011817d900,0x93fe40013817e,0x9000020c7a401118,0x3990007600ee401,0x13803a9000b301ee,0x40111807c9000760,0x1fa40000837e9004,0x22097840106045e1]) (q [0x41510b,0xa40000825e903203,0xea40105403a980,0xa0300e240106003a,0x9004150f72401060,0x3dc90044f01f2400,0x1017e90000505f6,0x40001817e90000f0,0x1ee40006407e9000,0x20afa4000200769]) (q [0x11e,0xe40104803a90044d,0xe640106c03a900,0x45000ea4010483dc,0x90041b0f72602078,0x3890101e00c6603,0x7803890044f00e6,0x40000c47b9000001,0xbfe40100c9bc901e,0x310ae40c80c42e9]) (q [0xdc42f,0x90080b10ba400140,0x17e90041b10ba400,0xdc0f790080b03da,0x4000003b7900a0b0,0x3d64011340f5900c,0xb03da4000dc03b9]) Z Z Z Z)
+def p10u2d0:=f4 E 12 1 9 (L 0x1fa)
+def p10u2d1:=f4 E 11 30 17 (N (q [0x9dfd,0xd7e83bf41bfa16f,0xd147eb93f405fa58,0xfd02fe91ff40dfa0,0x7fc80fe4077207f9]) (q [0xd7f497fa27f,0xd057e843f4abfa04,0xfd2ffe967f4bdfa0,0xcfd08fe827f44dfa]) Z Z Z Z Z Z)
+def p10u2d2:=f4 E 10 247 26 (N (N (q [0xe01fe43,0x407e91601fe4a007,0xf90201fe40807e95,0x801fe41407f9032b,0xfe400d5f94701fe4,0x1807f90601fa40da,0x9f91801fe40031f9]) (q [0x2045e80,0x117a02067689805,0xea1a017e8003ffa0,0x20b7e8a005fa0232,0xfe80817f90005fe4,0x8b1fa00247e8009,0x1ea00547e81409fa]) Z Z Z Z Z Z) (N (q [0x1001fe55,0x407f90401fe41007,0xe95f01fe56407f95,0xe01fe40c2bf9000a,0xfe6ec07f90c01fe4,0x4407f90901fa6740,0x7f91a01fe4006df9]) (q [0x2804fe80,0xc5f90074fe92c05,0xfa27017e82805fa0,0x217fe8005ffa0208,0x7e95405fa02027e8,0x809ea5f017e808b,0x3fa5e017e80011fa]) Z Z Z Z Z Z) (N (q [0x9d00ee46,0x803b9e400ee40803,0xb95800ee41403b90,0x13f6e51c03b90600,0xee404e7b901396e4,0xf403b93501fe52c0,0x7f92701fe42807f9]) (q [0x3506fe80,0x11dfa0a06ee83421,0xfa0d027a80069fa1,0x106fe8681bfa0012,0x7e4002efa110b7e8,0x242dfa0016de8382,0xdba0d0b6e84451fa]) Z Z Z Z Z Z) (N (q [0x600fe40,0x7bf93500ee52c03,0xb91000ee55403b90,0x400ee57c03b95900,0xee57803b90114ee5,0xec03b90c00ee4440,0x3b90900ee49803b9]) (q [0x107e40,0xdffa26087e800ad,0xf900767e800a3fa0,0x51fe80081f93507,0x7e80093fa0a076e8,0x3809fa00367e8381,0x3fa1a077e8004bf9]) Z Z Z Z Z Z) (N (q [0x4ffe4d,0x403f92700ee42803,0xb91000fe41003f90,0x14fe44403f90900,0xfe46803f90e00ee4,0x3403b91600ee4a00,0x3b90200fe41403f9]) (q [0x1c7e80,0x71ea000a7e80029,0xf2005d7e8444ffa0,0xa08fe84409fa0015,0x7e49c13fa0a04fe8,0x4013fa0404fa8301,0x37a001e6e80039fa]) Z Z Z Z Z Z) (N (q [0xa03fe44,0xff90403fe40099,0xf90c03de4980f791,0xa03de4380ff90d03,0xfe4580ff92803fe4,0x80ff90503fe4002,0x7f90603fe40061f9]) (q [0x217e80,0x75fa04097e40025,0xf90052fe800bb7a0,0x3c6e80077fa001d,0xfa800efba001cfe8,0x73ea1006768017,0x8fa0c027e8016dba]) Z Z Z Z Z Z) (N (q [0x11037e80,0xe1fa0604fa8380d,0xfa0047fe8340dea0,0x747ea340dfa0203,0x7e8080dea05037e8,0x188ff2060dfe4003,0x7f93503de49c0ff9]) (q [0x31fe40,0x14dfa00227e8001f,0xfa0f086e8001fba1,0x9087e80033fa002d,0x7e95420fa0a023e8,0x4009fa001ffe9500,0x9ba002a6e90809fa]) Z Z Z Z Z Z) (N (q [0x53fe81,0x419da0504fe8980b,0xfa1a02fc80123fa0,0xe02f68340bfa0202,0xfe8080bda0223fe8,0x115fa0045768400,0xdfa0034fe8300dfa]) (q [0x1f5fa005cfe8,0x127f900177e8005,0xdda0018fe80063ea]) Z Z Z Z Z Z))
+def p10u2d3:=f4 E 9 762 35 (N (N (q [0x60c00fc2001,0xc7e40000e1fc80,0x3031f90008863f2,0x90c7a40000f9f,0xc8003831f9000686,0x3d2001820ee40000,0x41dc8000831f9000,0x1063d20018707e40,0xa18fc8001831f1]) (q [0x401855d2004,0xb0abe4002015fc80,0x102af900001bbf2,0x156afe4000147f,0xc80001c5f9000200,0xfd200bb0abe44018,0x3ec802f006f90c0,0x200fd2000c0afe40,0x16c03dc800e007e9]) (q [0x1c80772003,0x900ea4000117dc82,0x452b9004280772,0x8500ea4401801c,0xc802f002b90c0200,0x772003800ee40070,0x1d48005003b9000,0xa0076200ba00ee44,0x40801dc8880453b9]) (q [0x1781ff2040,0x403fa400044cfc80,0x200f79020601eb2,0x4c0203da4680407b,0xc8007c0ff9020b01,0xff2500203fe40000,0xc2fc8029c0f79050,0x601eb24c0503de46,0x80a07b8802440ff9]) (q [0x337f2015,0x605fe400180bec80,0x6817f900000cbf2,0x3205de4000032b,0xc8005817f9001402,0xff2003e05fe40000,0x3efc8016017f9000,0x273f200484e7a40,0xf2dd0000161fa]) (q [0xa07027741c0,0x404fa8001c20fc80,0x16bfa0007103f2,0x3512fe4001425d,0xc800104bf9000042,0xbf2000912fe40034,0x25fc80002a1f9000,0x19bf20000507e40,0x1a93fc8000223f9]) Z Z) (N (q [0x62380fc2200,0x601fa400d203f486,0x1807e9110300fd2,0x1c0601fa4011e03f,0x4c681807e9050300,0xfd20c032bfa400d4,0x6f48100da9e9000,0x300fd2004101ee40,0x83003f480060aff9]) (q [0x4aff2140,0x401ba4400803f4aa,0x1007a9002a00f52,0x840401fa4008403f,0x4800e807e9005280,0xff200000afe400ba,0x3bc801e007b9001,0xd80fd2007701ee40,0x7203f48000255f9]) (q [0x2200772321,0xee4003201dc80,0x16803b9007504372,0x200400ee4007e01d,0xca101003b9002100,0x772003a00ee400ce,0x4dc80000cfb9005,0x280772005d00ce40,0x7601dc800ec03a9]) (q [0x3601ef2340,0xe03de4000103fc9a,0x8340f79004701ff2,0x140d03ee4342007f,0xc868100fe9000693,0x3f2003403de4681a,0x7bc8005c0ef90e0,0xb01f721a1603ee49,0xc0407fc850080ff9]) (q [0x1782ff2040,0x405fa400100bbc80,0xc80579003282ff2,0x21f7e400960bf,0xc8009c17f9000502,0xff2001005fe400aa,0xbfc8001017f9000,0x202fd2005f05fe40,0xb20bfc8017817f9]) (q [0x2209af4002,0x607ee8004c19f500,0x40adf900002fbf2,0x6dfe400012cf,0xc8000183f9000724,0xff200003d7e80000,0x96fc800001fba0a0,0x701174000e097e40,0xc7fc8012413fa]) Z Z) (N (q [0xd0280fd2040,0x501fa4080a03ec81,0x1407c9040195fd2,0x152bfe40006d5f,0xc8280cafd9000100,0xfd200a101fe400d4,0x10fc801a809e9000,0x29abf2044701fa40,0x18fc8101807e9]) (q [0x9700772002,0xe01fe4005c03ec80,0xc407e9000036bf2,0xa601fe40000d9f,0xc8011007f9000780,0xff21e1001ee4001e,0x3dc8c84007e9000,0xc80ff2001901fa40,0xb403fc803ac21f9]) (q [0x202807b2220,0x600fe4181201f487,0x1803b9004780772,0x1a0600ea4080c01f,0x4800447bf900048f,0x7f200021efe401f4,0x1dc802e403b9001,0x700772002e00e640,0x6201dc800c403a9]) (q [0x1f81ef2000,0xa263e4401807ac86,0x100f79001c01ef2,0x3803da4002807b,0xc800500f71003781,0xef24c1003de400a2,0x7bc9a8380f79002,0x481ff2140e03ee43,0x80807fc8003899f9]) (q [0x1053a4006,0xf017a8000456f480,0x117fa0001147b4,0x1a045e8000440f,0xc800283fba000f81,0x3d400005bde80034,0x1ffd0000057f9000,0xb809f4002d015e80,0x3e16dd00008c5f9]) (q [0x1006026b4180,0x404da8007810dd00,0xf009aa00001c772,0x270e7e800141cf,0xd0007009ea000002,0x2f40000167e4004e,0x20fc8002841f9000,0x8083f20004107a40,0x1820bc8000181f9]) Z Z) (N (q [0x1a0100fd2003,0x6017a4003e03f481,0x5807e9280100fd2,0x46501fa408b003f,0x48012007e9005400,0xff20a0401fa4000a,0x15fc8283007d9050,0x480fd2340501fc40,0x6c05fc8701407d9]) (q [0x6009fb72000,0x189ee4400273dc82,0x4e7a905009cf72,0x8900ee4180273d,0x4804d003b911009c,0xb721201396e40802,0x72dc8051403b9007,0x380772223d00ee42,0x47a01dc810f403b9]) (q [0x111400772500,0x900ee49c0401dc85,0x803b90202007d2,0x214fe4001001f,0xc8002003791a0100,0x7f2001f00ee4082c,0x1dc9400803b91a0,0x2807e2009100ee43,0x80a01cc8681403b9]) (q [0x606ff2001,0x10dfe400121bf480,0xdbf9000706ff2,0xd0dfa400041bf,0xc8000837e9000286,0xff2001b92fe40030,0x1bf8802e40f79000,0x781ff2000f03ee40,0x3207fc850100ef9]) (q [0x4013d4000,0x3cee800001dfc80,0xbc117a0204012d4,0x20ede40124083,0xd00020217a000401,0x2d40079044e80070,0x8b50014c117a000,0x4076f200000ede40,0x81804e50000829da]) (q [0x2e053e4000,0x7e7e4002263fc85,0x4408fa00088fef4,0x11097e4004e2af,0xc8002855f900020a,0xbf200004f7e40012,0x63fc8003c13fa000,0x7827740000467e82,0x80809750002425e9]) Z Z) (N (q [0x4b0100fd24e0,0x201fa4280403f481,0xbc07e9001780fd2,0x41001fa5540403f,0x48116407e95e0100,0xfd204030afa40004,0x15f4dd80807e9000,0x400fd2040801da40,0x1003b48103007c9]) (q [0x438077200d,0xe00ee4088e01dc80,0x22803b9004500732,0x200600ee400d201d,0xc8601803b9110300,0x772007000ee41812,0x1d4803a003b98d0,0x300772040600ee40,0x80c01d48281803b9]) (q [0x24807721c0,0x400ee400d801dc87,0x2403b91a0700772,0x6a0d00ee4011c01d,0xc8684003b90d0200,0x752003400ee4441a,0x1dc8d03403b9000,0xb80572221600ee42,0x42c01dc800b40339]) (q [0x11a7d4000,0x8037a8081006b500,0x200d6a020601b94,0x70017a8003e06f,0x50000891ea020319,0x7c4040605fa4000c,0xbf4810140dca004,0x686ff204060dfa40,0x201bfc80001a3f9]) (q [0x26bf2000,0xf016e8000412fc85,0x808ea001f80bd4,0xa802026a800043af,0x50101025e9000104,0xbd200000cfe800ba,0x2bd001e005ba000,0x10efd40077016e80,0xaafd0000873ea]) (q [0x32372000,0x40fe401643bf500,0xed03e9000032772,0x41fe4015639f,0x5000e507e9000783,0x3340019067680000,0x5bfd0003025f9000,0x31b7200004dfe40,0x709bf48005009f2]) Z Z) (N (q [0x110680fd2340,0xd01fa4002e037c88,0x85807f9090b00fd2,0x2d01de4382c03d,0xc8685807a9000028,0xbf2222801fe4a012,0x3f4800bc07f9020,0x200fd2be0201fa40,0x415fc800200779]) (q [0x22c00772004,0x800ee4009001d480,0x2a003b9050200772,0xa700ee4141801c,0xc8282403b9260280,0x772340500ec40003,0x15dc8101403b9020,0x28073208013f6e40,0x314dc82804fd99]) (q [0x22007f2000,0xf00ee4003201fc85,0x1002b900020a5f2,0x222700ee4282201d,0xc8881003f900088a,0x7f24e0900ee42812,0x1dc8802403f9040,0x4807d2000914fe40,0x3801fc9a83803b9]) (q [0x34bf2001,0x4037c8000c2afc80,0x17bf90c03026d4,0x3c036a8003806f,0x50001841e90e0302,0x7d4000612fe40001,0xdfc800d00dea110,0x681bd40006127a40,0xd18fc8001817f9]) (q [0x1683674001,0x6126e400502afc80,0xa039fa0014083f2,0x11317e4001262f,0xc800015bfa00010b,0xbb4000218fa80004,0x63fc8012805ba000,0x1013d400024d7e40,0x4add000015ffa]) (q [0x225f72000,0x4bee4000899fc80,0x133f9000020bf2,0x54096e4000845d,0xc8010825f9000504,0x9f20010097e40024,0x157c80001eff9000,0x911772000022ee40,0x24d6fc80001c7f9]) Z Z) (N (q [0x3dbf2003,0x6087e4006c0cbc80,0x12407f90a0700f72,0x1c0401fa4001c15f,0xc8702407e91a0700,0xff20000327e4d41a,0x3f48023807e90a0,0x680f521a1001fa40,0x1a15f4800d007e9]) (q [0x20800772aa0,0x200ee4080801dc81,0x1003a95f0100772,0x45900ee5780401d,0xc8100453b97b0100,0x772000800ee40810,0x19c800200339260,0x100752340200ee40,0x8ca01dc80004ffb9]) (q [0xd0301fd2040,0x603fa4002606fc80,0xc1f900080c3f2,0x3efe4001830b,0xc8000861e900028c,0x3f20000297e40000,0x52ec80001b9f9000,0x727ff2000d4ffe40,0x148fc8029803b9]) (q [0x4016f4000,0x505fe4080a04e500,0x200bda0204016b4,0x802d68980405e,0x50d0080bd2000f81,0x7b4040505f64000a,0xbec8011c17f9000,0x781b740019037a80,0xb406f900001e3ba]) (q [0x8893f2001,0xa127e4000144fc80,0x1bbf9000b845f4,0x16157e4002e097,0xd000702dfa00001a,0x3f40016107e4002e,0xe5d070242dba001,0x683a74001612ee40,0x2e0d5d088342dba]) (q [0x2b3f4000,0x3e7e4000023fc80,0x4047b90007ad374,0xf72ee800860fd,0xd0003c47b9000008,0xf72000f0cee80020,0x37fc800646ff9000,0xdff2000f026e80,0x3204f5000017ff9]) Z Z) (N (q [0xa00ff2001,0x401fc4017403fc88,0x89c07f90a0880ff2,0x220401fa4002215f,0xc9382407e90a0480,0xfd2200901fa40012,0x15f4860240769001,0xe00f52001c01fa40,0xa203fc8028c07e9]) (q [0x7b0880772200,0x900ee4101201d484,0x80453b97b0480772,0x180900ce4003801d,0xc801bc03b9260800,0x77200ec00ee400a2,0x1dc8028c03b9007,0x480772960200ee40,0x85e01dc800bc03b9]) (q [0xe0281fb2040,0x503f64004e13fc80,0x2827f90009843b2,0x13027e4001c13e,0xc8003427f9000985,0xbf2002809fe40004,0x13ec8001427d90c0,0x301ef2007003de43,0x80c07fc8023c0ff9]) (q [0x2c7f4004,0x202f68000a3af900,0x1425f9005b01734,0xa0c04d68007805d,0xd000700bda000288,0x3f200052b7e4000a,0x40f8800020ff9003,0x6017b4340e02f480,0xa25ec8001449f9]) (q [0x22037f4000,0x21fe8001e0ddd05,0x3408aa000684bd2,0x34027a8000098f,0xc850441bba110681,0x3d4000d157e4001a,0x40fc800d449f9000,0x5093720010127e40,0x824f4800021ff9]) (q [0xfbf,0xc80001fbf9000024,0x374000035fe80120,0x2ecd001ac5dda000,0x1d7f200f018ea80,0x15c31f5000c4ebe9]) Z Z))
+def p10u2d4:=f4 E 8 736 42 (N (N (q [0x220d0c,0x7a400003083b9000,0x1120ee400000883,0xb900000270fa4000,0x2031e90004080c5,0xa400002031690004,0xc0c7240003e405e,0x900001f0c7a40010,0x6083a9000041706e,0x400000831e900040,0x50c72400101831e1]) (q [0xb81401,0xf840003b829f1282,0x20401ba400782407,0xe9001e0901ea4000,0x23007e940180901d,0x240060242b690078,0x1001ea40000f02ba,0x9004e1c01fa40050,0x7007e900001c0afa,0x40000d81fb900003,0x60cfa401b0401959]) (q [0x5a0200,0xce40360140399681,0xc0500e4400f81403,0x9900380600fa4e03,0x2403a900680600e,0xa510681803a9003e,0x600ea40000707bf,0x900006b00ee40358,0xb80399015c3100ea,0x40000062db900001,0x9756e400c81003a9]) (q [0x1eb403,0xce402183c0fb9000,0xf61ee400000203,0xf9001e0c03c6400c,0x8300f5900005b03d,0xe400a0100f7100b8,0x1403dc401303c0f3,0x9004c1903da40001,0xe80ff9281c0403ae,0x400503898b90000b,0x503de400000205f9]) (q [0x2d0f,0xce800005857b9000,0x4a05ee400401017,0x69006402025a4000,0x207d790000026fe,0xe40000b817d90000,0x3105fa400003c17b,0x900140405ba402a0,0x1017a900003a05fa,0x4000174177900007,0x805ee40000ec17e9]) (q [0x281c0404,0xaa800702425e9000,0x49107e400503841,0xb9001c04107a4000,0x217f90000007ff,0xe40050104ab90000,0x737e40050244bb,0x900080912fa40000,0x804bf8000000a7fe,0x4000028cdb900000,0x437e400002541f9]) Z Z) (N (q [0x1e0601,0xea402d01807e1000,0xf101ea400a01807,0xe1000ca101f84001,0x10407a90000412be,0xe400003c31b90000,0x190c7a400005031f,0x10018090c5a40000,0xf031a900001c0c7a,0x400702431e900000,0x9dfe40000d031e9]) (q [0x6b,0xfe402183c07a9000,0xf6bee400786407,0xa900000f75ee4007,0x81007a90000310ab,0xa400003c2bb90000,0xef0aee40000642be,0x9001e0c01e6400c8,0x3007c900005b01fa,0x40001b8197900280,0x401f840000502bf1]) (q [0xb500,0xee402203403b9000,0x4300ee401a01003,0xa9441a0400ea400b,0x84402b9002e0900a,0xe400e05803b90000,0x6800ee401407003b,0x928040400aa40010,0x1052e9003e0400ea,0x40002dc033900341,0xf00ee400b80802b9]) (q [0x93,0x7e40000d037e9002,0x20d0dfa4000009a3,0xe90000080dfa4001,0x2037690000080dd,0xa400103037c90000,0x6d017a400007c37e,0x90004050df240005,0x3437b90000760dfa,0x400028437f100041,0x80df8400000187f9]) (q [0x260,0x7a40000097de9000,0x26dfa400000249,0xf900001a0ede4000,0x2081790000007f7,0xe400000983e90014,0x1f022a800007c25e,0x9000000835e40000,0x7c81f900000a15ee,0x400001057e900001,0xa15fe400005c3eba]) (q [0xf10,0x7e400003c41b9001,0x404103a400803041,0x59001804105a4000,0x98f97900002611e,0xe400003cadb90000,0x192b7a40000012bf,0x9000000a8fe40000,0x27df900000011ee,0x400503824b900000,0x6c7e40000252df9]) Z Z) (N (q [0x6c0506,0x564000014c9d9001,0x501da40010142b,0xc900100501f24204,0x14074900100501d,0x25a0101407c1006c,0x202f2400f81407c,0x90000ef01ee40000,0x6407e90000020afa,0x4000020076900040,0x501f2400003cd5b9]) (q [0x80a0600,0xe2400321c03a9000,0xcde00ec400051803,0xb901120400ea4002,0xa24039901120600e,0xa400e004e5b90004,0xe700ea400e0f403b,0x900013000ee40002,0x4007b900006b01fa,0x40480b8079900d62,0xe01f240002b007e9]) (q [0x98,0xfe40002b003b9282,0x20400ae400881052,0xf9001e0900ee4000,0x23003f928080900a,0xa400202452e9004e,0x1c00ee400507003b,0x900380400fa40000,0x7053f900002c00fe,0x1e803b900920,0x900ee4e0202403a9]) (q [0xc6505,0xf840010187de1000,0x6905fa400601817,0xc900640605da4003,0xf817e1000a0605f,0x2400003c37b90000,0x190dfa400016837f,0x10000140dfc40060,0x24376900003c0dea,0x400007037e900006,0xd065e400702437e9]) (q [0x10040e,0xda40000206779000,0x8199e40001e43b,0x39000008664e4000,0xe03b690000530ed,0xe40000403b790000,0x40eda4000074677,0x900001d199e40000,0x75993900001d185a,0x400103025c900041,0x40270802e00829c2]) (q [0x67,0xfe400502424e9001,0xe0c04c6800016c13,0x6a001809095a4000,0x1e7ba00003c096,0xa4000040e3b90000,0x438ea4000070c7f,0x900141c023a80000,0x7025e90000000ede,0x400009c59f900000,0xa167e400001059e9]) Z Z) (N (q [0x141f01,0xea400007c2be9000,0xb701da400d07c07,0xe9002e0201ba4016,0x8080769003e1601e,0xa400000945e90000,0xf201ee40002c007e,0x90000b101fa40210,0x1407c9000a3a01f8,0x4506024074900780,0x501ea400e01407c9]) (q [0xa013f,0xe640004fc03b9010,0xe0400ea4002a1c03,0x9900320600ea402d,0x1803b100280600e,0xc4c0302403290038,0x600ea40011a403a,0x900100600ea42040,0x18032900100600ca,0x403800803a900044,0x800ea4003004ffa9]) (q [0xf18,0x6e400006461e9000,0xa1fe400000109,0xf100200c18564000,0xe061690000023ef,0xa40000206169000a,0xc1856400101461c,0x9000052087640000,0x14a5d9000052a176,0x40003b4a5d900000,0x26e7a4000001dbf9]) (q [0x220612,0x7a40005480d79000,0x32035e40000187d,0xf1000002697a4000,0x183be90004060ed,0xa40040183b690000,0x60eda40010500dc,0x20000025efa40000,0x1857e90000024e7a,0x4004018176900640,0x2035a400012017e9]) (q [0x241,0xfa400002025e9000,0x626e40000103b,0xe900004a044e8000,0x213579000408095,0xa40000bc3b790004,0x40eda400003c113,0xa0000a9045a80000,0x202569000008624e,0x4000021376900000,0x865de40002483a79]) (q [0xb240,0xfa40000e643e9000,0xab41fa400003047,0x9900000c1bf64000,0x1a1f900000c22e,0xe400005025f10000,0x14657c400504424f,0x900001122ee40050,0x1054f900003f155e,0x400002447f9001e0,0x911ee400002447b9]) Z Z) (N (q [0x7901,0xea40178200769000,0x4080ada404902006,0x6900101001da4000,0x202b6900f20801c,0xa402982007690004,0xc0af2400105007c,0x900041401f040002,0x2c07e900045101f2,0x400d02007690000f,0x6017a40000d81169]) (q [0x8b00,0xee400d0200339000,0x8013fea40002c003,0xb90000b100ee4021,0x140399000a3a00e,0xc450602403190038,0x500e64004014033,0x9080a0400e240040,0x14039908100500c6,0x4004014031998040,0x500e25a010140391]) (q [0x41302,0x72400007c27d9000,0x4130b76401400827,0xd900009109f6400a,0x180f7100680603d,0xa40040180f690818,0x603d240380080f6,0x9003e0603fa40070,0x4c0dd9001a13037a,0x400104c0dc900000,0xc305e4000008c1e9]) (q [0x4051f,0x74400281017c9003,0x40505f4401901417,0x59000a3e05f44000,0x1847b90000061bf,0xa40000021db90000,0x638ea400001859e,0x9001806105a40070,0x1841e9000c0912fa,0x400000283f900000,0x64c7a400681855e9]) (q [0x222,0xee40000097fe9000,0x4044bea400000905,0xe900a802096a4001,0x108ba9001402093,0xa40010482ae90000,0xf7017a40010488ba,0x900000271fa40000,0x6ff9000002646e,0x400000903e900000,0x264ee400000245f9]) (q [0xe511,0xee400010c47b9000,0xf526e40002e047,0xb900002384ee4000,0x29047b900001911e,0xe400003c6fb90000,0xa9fe400001047b,0x90000041bfa40000,0x271f900000f096e,0x400006425e900004,0x56b6e40000ee33e9]) Z Z) (N (q [0xad01,0xfa40010b807c9000,0x26d7a4000009b3,0xe900940201ea4000,0x12807a90000af01f,0xa400780807a900ba,0x201da403c00807a,0x900ee0201ea40002,0xa807e9005e030aba,0x40001b805e900000,0x2717a40000202be9]) (q [0x43b00,0xea40002a803b9000,0x43900ea420200452,0xa900014900ee4001,0x21403a900100400e,0xa401782003390810,0x400ca4049020023,0x900101000ce40040,0x10032900700800ca,0x4029820033900014,0xb044e403780803a9]) (q [0xf09,0xe6400006427d9001,0x413023e40000fc27,0x7900004909f64005,0x382799001c13027,0x6400503427b9001a,0x130876400684c09e,0x900001709be40070,0x4c2d99001a130b6e,0x401380827d900140,0x209f640000bc27d9]) (q [0x1c0520,0x74400d0144bd1000,0x5337640000143b,0x790004051d708001,0x1425c90000050ef,0x640010143b5900a6,0x802d480040143b5,0x90000050ed640010,0x14adc90004052074,0x400001457d900100,0x505d640190080b59]) (q [0x1712,0x2e400885849b9000,0x2d124e40000a059,0xf900001c317e4000,0x1e9ba0000008ff,0xe4000008ebe90000,0x24a6e400000825e,0x90000028eee40000,0x129b90000008e7e,0x4000002a9f900000,0x9cfe400000847b9]) (q [0x62,0xee40000019df9000,0x2e62e640000b99d,0xd9000031886a4000,0xc63de90000f03ae,0xa40002b8ebe90000,0x907e400000171f,0x9000000527e40000,0x3e19b900000f96ee,0x400003cc3b90000b,0x411ee40002e01fb9]) Z Z) (N (q [0x2e1101,0xbe400b82406e9003,0x81601fa40001a007,0xe9002e0e01ae4e04,0x85807a9005a0e01c,0xe4000058c9b9002e,0xd01aa510685807a,0x9005a0d01ca40000,0x3545a900501c01fa,0x400012807b900002,0xf0abe40010102ae9]) (q [0xf61c00,0xee40000200339008,0x82600ce401306403,0xa90000ad00ee4001,0xb8039900043100e,0xa400101003a90001,0x4c016e40002bc03b,0x900000233ee401f8,0x803a900043a00ea,0x400119c09a900001,0x900ee402e8080339]) (q [0x45103,0xd6400507c0fb9003,0xe0403fa400d07c0f,0x7900002b03fe000b,0x8080ef9003e1603e,0xe400000201f90000,0x1a615e400000265f,0x900d80503d65a070,0x140f5100100503d6,0x66010140f4968040,0x503d4400003c27d9]) (q [0x2d05,0xde40000026bf9000,0xdf05ee40000026d,0xf90000007c7e4000,0x25ff9000000846,0xe400000237f90000,0x8d7e400001533d,0x9000005417c40000,0x158d9900000538ee,0x400001459d9000a0,0xc105640000158fd9]) (q [0x2415,0x7e0000069bbf1000,0x17153e400005c38,0xfa000016167e4000,0x1a7f9000017103,0xe400b83812ba0000,0xe346e800705841b,0x900001712ae40048,0x584bb900002d12ce,0x40001982db9002e1,0x106ae800685855b9]) Z Z Z) (N (q [0x361c,0x5a40001e807e9000,0xf01ee4a0701006,0xa900920901fa4a07,0x2407a9001c090af,0xa4000028c9b90000,0x947e400000279f,0x900880d01fa40001,0xc07e9001e0d01ea,0x40000d02be928220,0xd01ea40088342be9]) (q [0x1643b00,0xea40558e403a9029,0x48500ea400016c03,0xb900000c33ee400a,0x1003b100b81400e,0xc40088fc03390000,0x1133ee510200452b,0x900008c00ee44048,0x452a940180900c6,0x4c02024032900380,0x400ea400e00453b9]) (q [0x99,0xfe400010c0ff9001,0xe0d03ee400503498,0xb900680403da400b,0x8380eb9002e0d03a,0xe4a010100ee9007e,0x203da40040100f6,0x9000008265e42060,0x100f4900041403d6,0x40010500f5100de0,0x203da400022c0f79]) (q [0x9b,0xfe40001dc17b9000,0x3905fa400012d9a,0xf900000405fa4006,0x1017c900001405f,0x6400005017d10000,0x5105f64000001ebf,0x900001a195e40190,0x1017690000327ade,0x40000c809790000f,0x8195e400005c16f9]) (q [0xaa,0xfe4000034f9f9000,0x30fe400003447,0xb900140d092a4000,0xd025e90000044c7,0xa400883425e90014,0xd156e400681055e,0x900000d4f7e40001,0x1049f900000f126e,0x400501048a900141,0x1126e400881049e9]) Z Z Z))
+def p10u2d5:=f4 E 7 135 43 (N (N (q [0x2e0e0480d520,0x1c6801ea400002e,0x645c80000b4c9392,0xe110680d520000f4,0x1ea401281003948,0x78200729006e01,0x32920004140af04,0x9dc14e0800b87,0xc06a9002d0f80e53,0x4c100501d0400000,0x13adc800105031c1]) (q [0xf432e4,0x10c235c800000,0x27bb90000004a772,0x180911c6400001,0x2d0b480000020bb9]) Z Z Z Z Z Z) (q [0xa16007700,0x2c14fe0005c38,0x15c800b0b003b80,0x1e8b3f000b609,0xca4e0100229548,0x54820032904051d,0x7034c100500c44,0xdc14b88f0602,0x4070900007980f52,0x6c0f0646400d83,0x20ca4800b87006e9]) (q [0x3f0104e920,0x141f09e64000026,0x2bec000b80826d90,0x1f0985b32082806,0x3d0400002860b88,0x1030c149000f06,0xc23200320c18524,0x484f0800003,0xca5990000a714b32,0xcf00fe050700,0x80154800e01052e9]) (q [0x20a06f820,0xda0206524003cc2,0x7dc00002540ff80,0x3081ff0082804,0x3d06e0082807a08,0x50ac0fb800170f,0x81d72002c2b03ee0,0x10c1e13cc80001e,0x827d9140e0981132,0x4309f64005c1,0xc134c800b83426b9]) (q [0x168ae720,0x280405f04017028,0xbe0800101505c10,0x802b2ea2001005,0x19964014c0a1da88,0x28746659000802,0x8faa2000a3a05f04,0x1407c800401,0x8666900060e8ccd2,0x10061f58400500,0xc0be080001b42971]) (q [0x4252720,0x4a0ece4000010,0x239c800002247690,0x54876d2001004,0x199a40020667d348,0x3c3b3900040e,0x8ccd2003a333e9a4,0x82812e0800105,0x195c1000a0f84952,0x140415aa400005,0x640fc000005c56b9]) (q [0x121f3f00,0x1424156e000013c,0x24fc000005c58f90,0x734f72002e0e,0x102e4005c12255c8,0x1a04bb9001610,0x9770000017332e4,0x5a669c800b83,0x454b900170889172,0x2c24156e000005,0x862fc000000209b9]) (q [0xa0e049d20,0x2c31fe0002808,0x2c74800008047f80,0xf1008f70001e0c,0x104640000b620b48,0x29b0b9140e04,0x849520000204b7e0,0x5038082054800002,0x9ccb914040489552,0x142012ee000001,0x4865c800028041f8]))
+def p10u2d6:=f4 E 6 15 35 (q [0x2e2,0x12ae05c482a5c04,0x2106661840e8ccc2,0xda020a5045c56075,0xc0784cc3980009a5,0x7b0001330f602826,0x2bcc0b87c2699130,0xb0af300414305045,0xc58015c370082941])
+def p10u2d7:=f4 E 5 1 32 (L 0xb84c5698)
 namespace Cp9u3d4
-def R := chunk B p9u3d4 (fun _ => none) 0 8
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p9u3d4 i n := chunkSafe noNext ok
-theorem a0 : Q 0 [0x14100,0x6800500002a085,0x48214606040a0814,0x10b3980e420a9291,0x4a0146081081150,0x40c4603908148960,0xb031180e020aa215,0x31180e16022c892] := by decide +kernel
-theorem a1 : Q 8 [0x40c4640720ac1,0x591214091401204,0x21400000001010a8,0x140000a080283,0x22000a9440021214,0x485420a0c008285,0xa4008944002121,0x4015031180e16020,0xc880031000a00005] := by decide +kernel
-theorem a2 : Q 16 [0x8188c070,0x320828a161408940,0x8108500a14091400,0x108500a428114010,0x20100a410a90428c,0xc08141029040840,0x8c1050588000c460,0x3840a440820828a0,0x6031104105192030,0x15a0301762452911] := by decide +kernel
-theorem a3 : Q 24 [0x111aa0245428a0,0xe4b6d82c0c460380,0x82a880000000000a,0x2800000d00002800,0x1a0000c600028,0xd000028000a,0x2811906610415200,0x2119066064105142] := by decide +kernel
-theorem a4 : Q 32 [0x6231000008a07,0x200028ac8188028a,0x4a08b8000620006,0x3000140000128000,0x1400000000000000,0x28a06090a8414180,0x1050a014108cc066,0x820302480d85c08a,0x4c42e985c0e9a682,0xe82922e172041cb6] := by decide +kernel
-theorem a5 : Q 40 [0x1010,0xa8000140000a0802,0x832000900d000028,0x62000001400,0x1a00000a0000,0x68002a05000,0xc16119066144060a,0x90084641990820a9,0x2001206200005020] := by decide +kernel
-theorem a6 : Q 48 [0x111aa1385428392,0xdb0000028c000401,0x50000000a00040a9,0x90000c80107f0000,0xb88000645c032b,0x902a000000a00040,0x1454c80000000020,0x540000002800802,0xa640000005000030] := by decide +kernel
-theorem a7 : R 56 3 (p [0xc2a062,0x164c08ba6985156c,0x8917417022ed202b,0xa08114010210201]) = true := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p9u3d4 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (A (A (A (s a0) (s a1)) (A (s a2) (s a3))) (A (A (s a4) (s a5)) (A (s a6) (s a7))))
+def R:=p0 B p9u3d4 (fun _=>none) 0 7
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p9u3d4 i n:=f7 jc ok
+theorem a0:Q 0 [0x20812810400480,0x249000000000,0x8a08208200b45d,0x4110800000000024,0x1040,0x1000000002080000,0x4102402000,0x804d1ed000000,0x8049000000200a,0xc100000004104802,0x8207300,0x8000000010090200,0x20812010000,0x201024020000,0x82048040000000]:=by decide +kernel
+theorem a1:Q 16 [0x16094000,0x4020480400,0x200a00800000,0x22056008080002,0xac826081800000,0x1005600800000009,0x2d8280080000410,0x2d82800000004102,0x5020000000040100,0x92040000,0x20800000000,0x208240100000000,0x82401000000000,0x4812010020000410,0x8908204a00920140,0xa400010ac0240009]:=by decide +kernel
+theorem a2:Q 32 [0x1141041040168ba,0x8221000000000212,0x2b004000001009a,0x3da7500000000802,0xb004000000011080,0xac1018000008040b,0x60a00000001040b6,0xa00000000050268,0xf60a00000009a3d8,0x3da08208268e6026,0x134116c03d800000,0xb00040268f690180,0x104502d20000,0x8201341100000,0x10401000000,0x1040b6082800000,0x1091000000,0x10800000000]:=by decide +kernel
+theorem a3:R 48 11 (p [0x124000000000800a,0x80400,0x160a00000,0x49000000000,0x4d040000000005b,0x410816d043a6832,0x140a3da0002d800,0x16c1cc0012000000,0xb683a000000,0x48000000000,0x16c0410440000000])=true:=by decide +kernel
+theorem safe:∀ i t,p9u3d4 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (A (A (s a0) (s a1)) (A (s a2) (s a3)))
 end Cp9u3d4
 namespace Cp9u3d3
-def R := chunk B p9u3d3 p9u3d4 59 8
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p9u3d3 i n := chunkSafe Cp9u3d4.safe ok
-theorem a0 : Q 0 [0x2493dd1454d511b0,0xc99236288d8ea254,0xa5448da1388ac03f,0x4d2c9526523ca352,0x385062301c85052c,0x81f68724f7e5efa9,0x3e01fb5041041450,0x31106020828c9018,0xad017602a264188,0xc35039a7bdb6b1d5,0x7afcdd8e6ea28a28,0xa28a850451451791,0x50a08a28a0e04505,0x22a16540f2f8fa4,0xf7cac5d07af79750,0x84641990408b903e,0xf3e4fcfd47f20fda,0xe25a152828a2e150,0x2855903e58e49efd,0x47f20fc83f6a1031,0x180e41022e40f963,0x927bf2f7d49f6b80,0x3c9268a3a8d8ea92,0x648d88d8ea889529,0x48e21388a8b007d2,0xc97448a291bca34d] := by decide +kernel
-theorem a1 : Q 8 [0xc600,0xb42b9002d000b432,0x28001b801901b150,0x318b45c70b6dd85c,0x762684f0cb2d11a3,0x659404924924e0ce,0xc7bdb1782a85db56,0xfd813e4b6c01f602,0xfb4986162d82c2c2,0x49048282b763dec0,0xe974946d5bf2074b,0xb0c08b86981d8258,0x1241289c0be21b02,0x7174c6e190b7603f,0xb4d34b91b249a288,0xd8aa8ac99288d8aa,0x3622544cca4d9dea,0x22b2b762f4951a6a,0xe4d4996649345155,0x11b1d93246c511b1,0xd44a94a89194ac05,0xd6d2c951aca5cb28,0xd345145145150a08,0xa28a2f22a1411451,0x41c08a0a04542ca8,0x1e558f49ef958ba0,0xf5ef2ea85408a811,0x70a90a0ac81f4472,0x4f7e41fa8fe41fb5] := by decide +kernel
-theorem a2 : Q 16 [0xa2,0x8a28a2a141145145,0xe45428228a283811,0x41408a0a95172eee,0x90df2ea0bcd7292c,0x211906641022a5a3,0x78564847c19f027c,0x4bdaa152828a2e15,0x20a5a37856483fd,0xae0bf80fe258a818,0x8c0728ea1410525a,0x37963927bf20fdab,0xf2cfda840c460390,0x408a9629e15920df,0x57dae25e09f249a,0x28ea363aa4992362,0x363aa2254a523884,0xe22a2c13f4b25592,0x28a451a000000210,0xc80d302db8,0xa8b000044f00238,0x1ef001b8249249,0x318000642aa06,0x40000642a2800238,0x318545c6001900fc,0x58155521795c9a13] := by decide +kernel
-theorem a3 : Q 24 [0x4586172586151,0x384f8241430382b7,0x612eb03a5d25181d,0x249ee8a2863b2648,0xd8aa88d8894cca4d,0x43ea288ab71ed6d2,0x54ca363aaa45486c,0x9a2862aa49923628,0x8d8ea254a5448ca5,0x611eb6964a9951d5,0x5228d489d8f695cb,0x2c23d659579310ea,0xdcab5964fbca92db,0xc492492b338f78dc,0x760ff8dc6ec13f49,0x86162d82c2c24904,0x8282b763d83a5d25,0x1b07f8083a5c303a,0x493446c55451d932,0x46c55446c44a6652,0xa288ab71ed6d2548,0xf29146ecb2c0e196,0x481d4924924c406d,0x83bec19f41b641fb,0x57c08991dbb7b34,0xe644540c46033215,0xd42820a4b46f4472,0x627e0efb53eadfb5] := by decide +kernel
-theorem a4 : Q 32 [0x489d9a68c,0x79619eb2cb1f76cf,0x7fd6396503c7dd63,0x193db2492512b18f,0x34f1b2e371d863ec,0x2ff6399cf0c2e060,0x585581c09149890a,0x2dd9a731b85a8517,0x6c2db32db0af9861,0x41d32c2ec8122929,0x2145bb34c6d85b01,0x58dc2db32db0a758,0x381d32d81c8124c,0x7d490d863cc6e16,0x8d24cb1bb655a92a,0xc0e1a60760960490,0x4a061510d85fa934,0xc6e58dc2d1b60bf1,0x4b3244ecb0b75966,0x9a772cab5906f2de,0xa0daadabe2712492,0x4a2ab7adb76c2bf4,0xb6ec29f636e4776c,0x10003200400,0x5800a8558bcfc5,0x8388d23e2c3ed5ee,0x27f590d93446c2a2,0x8e9b2648d8aa88d8,0x894cca5451156e3d,0xada4a9946a47948a] := by decide +kernel
-theorem a5 : Q 40 [0xc600ef00,0x640645cbd005140,0x24016800e60c6064,0xb4002d0c8a001c,0xe0064322a0630153,0x18b8e0c8b76d0e34,0xd3063000039c13,0x83edf77dc621f600,0x36280630d316aa,0x2e4c9e401be2d168,0xa48035c924900000,0xc6034c0,0x6406494001be000c,0x8140145009000002,0xa2d0a819002d02d0,0xc8028006b8643200,0xa832c8645a2e3b5b,0xa1f16ec4e0483a6,0x585d902452729749,0xa2dd9a636c2d170,0x22ac6e16d8b6c2dd,0x6c09174cb6072049,0x309486c33c698dc2,0xd141156374cb6cd3,0x525c48c2e0761702,0x90a4c489174d00b9,0x6370b6ccb6cd3525] := by decide +kernel
-theorem a6 : Q 48 [0x8188c80e415820b,0x22c53cdbc91bf8d7,0x88beadfb5185c0e9,0xb0ab029122931224,0x5d88ba131ba0172c,0x6e16d9b6d9a6a4a2,0xa062301c2c041916,0x29e6de48d7c6bc31,0xf6b80393b122920e,0x59243c505cc2930,0x9c48b84649241f13,0x9f495e9248a4824,0xc2612913b42b2d0a,0x4723702f201e58d4,0x3cb123ff124fabd,0xc4ec72479d0cbb1b,0xa1db430ec0b27130,0x317724e276247fe8,0x8d174c85249245c8,0x1c0f3b1ef25b6db6,0xc3df6249986152d8,0x615120905056ec7b,0x581d2e928c0e181d,0x249ee8a2a6a88d86,0x4c91b1446c7512a5,0x2a246d09c4561eeb,0x6964a99491e5228d] := by decide +kernel
-theorem a7 : Q 56 [0x3a7063051c0,0x1383edf64fc1a0,0x3ec00fb0280630e9,0xc5aa8b93279009b8,0xb45a292012f24924,0x18c0,0x74e0026e00a28168,0xa930002d0280480,0x5400c854050320,0xc854014004bc32,0xc8642a2e305a1500,0x5899f4378652410a,0x90428c0c0814102b,0x10fdbb2493e79e41,0xe8204204608282c5,0x883e6de48efc6bcf,0x3c83f6a16170389d,0x85c0a42931210a17,0x4c85172c6e16d996,0xd88fa92800188c07,0x8148b0ffdf9c91c,0xf8d7867e25ed4104,0x105140c06220820a,0x3240602b40602ec4,0x8a52226e9736fbf6,0xdb79f7bfe6ec7375] := by decide +kernel
-theorem a8 : Q 64 [0xc05c0e,0x996c0e409261290d,0x8a78d31b85b85045,0x58ddb2db34d49454,0x2ce41985808322c8,0xbccbc925f9e785fe,0xd712c00000000034,0xf0000cbc03180d3c,0x149005a00005a02,0xa890090006418c00,0x10cc00000190a8a0,0x2a63167a00b42,0xa8064322a5ea3400,0xc6034f,0x32f005240b4055,0xb400090000a8,0x190a80800c8019b,0x576150050032f0cb,0x2190a8b3d1685404,0x17a1915000000b00,0xa3806301f6,0xa2802d028005a0,0x2a2a9480480190c8,0x3180028190000190,0xa8a00002a6316002,0xd0a8b03219497a8d] := by decide +kernel
-theorem a9 : Q 72 [0x542aa8542a00101,0xa8542a000050190,0xd30c8567a0a20002,0x8200a0c805a00b4e,0x60e615032005a191,0x680050190d300af8,0x2a0c8b743a50c81,0x71db020820a06030,0x104140c06220cd01,0x80c48190d459acbf,0x547bcd879ac5e5d5,0x401050c10a14c8b,0xcf32547e79e79ea3,0xfb5270176274cb60,0x72049305f524362a,0xe34c6e168b0158dd,0x32db34d497011906,0x6420aa2dae65e494,0x7d57f157d49f6a00,0xc86400800c8000b,0x540d0065215738,0xa2f127fdb65f6dff,0xb75faaf508464199,0x55082c8b22f32f2,0x49beabf8a7ed5fb5] := by decide +kernel
-theorem a10 : Q 80 [0x2403400280011,0x4a62abf091c14705,0xdc1ef27500d001a0,0x500011005888001,0xa2c00d15250a3f7d,0xc9f7d93f86fbc27b,0xcdd400024700074e,0x152707d801f60084,0x6df787c500c6630,0x28f0c98c524048e,0x15318a48645b7249,0x27b60d000340002a,0xa0014a62c9f0a3,0xc16f037c44f27500,0x318000642aa0640,0x2a190a8a002de1,0x93180a98c5c6002d,0xa8b032ca4bd4680,0x1a000a802800547,0xe2abf091c137059c,0x1ef27500000c600b,0x42b9002d000b4322,0x800b380190c8a85a,0x63015318b8e16dbb,0x6871a28a28ad9c51,0x79145145298a28a0,0xb245161145145028,0xa0c141e40ad31451,0x45028a052be28249] := by decide +kernel
-theorem a11 : Q 88 [0x2085cfe15f835e1,0x978158d0fb500006,0xbc001a7854900000,0x6406c500c663001,0x9f0c98c527b6018f,0xa98c96ce0322b62,0x922f24c0fb669c00,0x2a0000208515778,0x93e0cf832e1b7888,0xfb5000318000642a,0x800c8000642a2800,0xcb864c602a63167a,0xb42a806591794b,0xd468000540000090,0xabbc2bf063c32f0d,0xbc2c7da800000000,0x5040151f8b27c187,0xa3c0ef07bc9d400,0xc6c800066d50320,0x3215140000bcb,0xa2c005a151606432,0x9267d2fe1900000c,0x76802d39e75a005a,0x16864500177003,0x219150318179745c,0x70645bb6b6156e2d] := by decide +kernel
-theorem a12 : Q 96 [0x9c4a57c4ea59389,0x19ea5a5756e4e241,0x6482c160b059bbd6,0xb05922311924932,0x9c9f4464924932bc,0x9a4464932bc9349a,0xd92492692d9e2354,0x44e05140c9362577,0x82ca64ca72516494,0xc98ded6235427247,0x4926c4aef05a3f26,0x57928b24df931bda,0xa44ed0acb4291cb0,0x2f201e58d403cb12,0x6ff124fabdc4e871,0xda5c74bb430ed8dd,0xc46a82939230192,0x6c4aef05a3f26579,0x28b247f9281f6a00,0x1000000280001,0x419408059caef655,0xfb2cbddb076563cb,0xa800000080608592,0xe24f836e1e61b788,0x8fb500031b200019,0xb5000000336aec2a,0x280001797459e802,0xd0aa0190c8a97a19] := by decide +kernel
-theorem a13 : Q 104 [0x8,0x50228020402015a5,0x7e31e4a47d57f1af,0x20fda840c4603908,0x1489637f9b79259f,0x1af14fcb3f6a0820,0xca0e06030104184c,0x60334060334d27a,0xbbc068ffd4590f79,0xfea0797580e80920,0xe9a69b1325c168fc,0x93ae4a2c920e4a07,0xdac46a84e2649b6c,0x4e7f0594c939e4ea,0x494c940fb5d81649,0x3b1273f13b12fb07,0x238540ea72889245,0x174176c08bb638f3,0x6da23b34c5145581,0x88c0728e8208296f,0x2f856495fc71f6b8,0x47e25c86a4a28a62,0x54454527be4b1ab2,0x46a46a50a3f7d94d,0x2ba2e1d2f0a07375] := by decide +kernel
-theorem a14 : R 112 7 (p [0x4042a0000500002,0x8200a0c9ca3fe55f,0xb2a3c93a4764f7d3,0xaa42a10506004142,0x80563af8db9261f3,0xcf1af20fdae0b031,0x180e020aa2c53c2b,0x24bbe35e2af807ed,0x40003200495c0000,0x2e2000191700cae,0x40ab129e327df6cb,0xed6df6ac76deb850,0x2250204214038e7e,0x35e4a47d57f1af2f,0x7daa140914001085,0xad29f19f2547e7,0x9e35e0efb5084641,0x934102912c8bc65c,0x92df9e788bed4fb5]) = true := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p9u3d3 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (A (A (A (s a0) (A (s a1) (s a2))) (A (A (s a3) (s a4)) (A (s a5) (s a6)))) (A (A (A (s a7) (s a8)) (A (s a9) (s a10))) (A (A (s a11) (s a12)) (A (s a13) (s a14)))))
+def R:=p0 B p9u3d3 p9u3d4 59 8
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p9u3d3 i n:=f7 Cp9u3d4.safe ok
+theorem a0:Q 0 [0x10,0x800c003460204c0c,0xc040663002037101,0xb19881a0d068069a,0x341bbd00000058,0x80424920180640,0x6980a800068e0027,0x38005c0000,0x20000a48244060,0x190001405400d1c0,0x50000000000004,0x1410400be2000270,0xc00030007c0000,0x140c840000302401,0x400821812321141a,0x2b98fa4280306980,0xa8d86c06c8400004,0x8030140086010c89,0x10455444c14002e0,0x142a360361b0282,0x820821882924000,0x28a0ba555d,0x8a2aef9145082410,0x1453176176,0x50bb02a104a0004,0xe006340086000c89,0x104554449bea1400,0x1e00142a061b0c30,0x481201000000a298,0xbb0bb02801e05041,0x890812820092010,0xa04000560000b60,0x1230b9770c8f145c,0xbbc2828208208218,0x8292400000000028,0xa0ba555d8a2aef91,0x454102da00000014,0x5317617617605028,0x402480000000a298,0xbb0285d85d815040,0x9080000028a62ec2,0xec0a05001d080000,0x9180a00010c06448,0x208aa24df50aa00,0x1c0a15006c06c36]:=by decide +kernel
+theorem a1:Q 16 [0x40042013e244,0x6004b8000a02,0xa00084128000340a,0x43224219083457,0x44d44851832000a8,0xc301491821a0001a,0x9000086010c8910,0x455444c14011e001,0x42a30029230c8401,0x2609000023c001b7,0x8870c88504138c2,0xb211248860c8d080,0x1fc618009e000000,0x8008292091018064,0x14054001fc00050,0x84000c0900014,0x86048432113315,0x5121460c8002a361,0x8600000001001056,0x491200001dc00ce0,0x2ec00ae000300,0x6302103208129200,0x1200000028a62cf0,0x1dc0a1a381414104,0x10410c4148020000,0x28a0ba550de,0x28a0bf91454102da,0x514c08e0,0x33804e0502840248,0xa2980fc0a,0x2f803e054102420,0x1200000028a62ec,0x2ec0a17605410242,0x28a603701,0x5c0a05013d080000,0x9180a00010c06448,0x4208aa24df50aa00,0x13c0a15006c30d04,0x82040d104742620d,0x24326ce22620248b,0x3e408f248bb901bc,0x9240441a0414a321,0x250426102b022b41,0x408e8d8aa36288d8,0xfe48aaa92954bbd]:=by decide +kernel
+theorem a2:Q 32 [0x410401309888c,0x92406c83bc492589,0x9814324924881b00,0x318c001026256020,0x6a2401073892550c,0x40d036068181a003,0x460989031a0820e7,0x1004dc6e379e0f70,0xc61381381366086c,0x861aacd9c8641bf0,0xd86c920d79248041,0x209c09809c46036,0x4864962662920df4,0x2496492492442003,0x3460008e8c40351,0x210020d78ca64488,0x6c30341a01a6c4c6,0x201000104001041,0xa4808404d8000c4,0xc03200005b80,0x400040200492240,0x19e001808400060,0x420610000000,0x2084894000000030,0x108000108190803a,0xc620019e00002b73,0x1bd71884126c2b70,0x1986392288322119,0x51a10063802fc0d8,0x10082120912,0x210210300c80000,0x3900000578000000,0x4000049124042042,0x6600180c4000,0x14e000000100801,0x2492a480031c0c03,0x2000001800630300,0x1411435,0x440017e000060060,0x310000be06010800,0x2dc002102802140,0x3210153309ef1049,0x212850cb20015e15,0x64014e0564606305,0x410410431040201,0xe793dd3,0xe0e1e79e44f8a86,0x80018d000170010c,0x9086422662aa242,0x8c21000546186c30]:=by decide +kernel
+theorem a3:Q 48 [0x1313,0x163428e2082009b8,0xdc64fc609871c098,0x4dc62086c31c3559,0xb390c84de1b0d924,0x25f249040208e84c,0x4c262466431c909,0xbc92086c8ac91086,0xc8240088340a5190,0x424a0ba1600b40a0,0xa12f5b2d1546c86c,0x554914b286f59208,0x2090040000000001,0xf14c24e1d617610,0x48020000000020e2,0x983bc721d6176050,0x400040091286,0xa000000030188000,0x47c0c0240900801,0x1fe29839c720,0x6785d81410422420,0x8128024805029000,0x42b0090002732f3,0xcf31c9731bd7cbbc,0x2a08128104004800,0x32c5306f8e411,0x70d1c0a000000020,0x828244a0008b8006,0x60210000210,0x320812010000000c,0xb14c1ae39031c0a0,0x3c0208014e10f96,0x822490480d908389,0x20b1332492492210,0x340005180c0a616,0xa10c850841fe2415,0x3220340d81a68181,0xa0034d00a7044d81,0xa08041fe02c02084,0x900000c042000000,0x1ee04800002000,0x4a09101808400050,0x1500000042094000,0x9c00c68010c02191,0x2208aa88937d4280,0x3dc0028546036186]:=by decide +kernel
+theorem a4:Q 64 [0x442b1515,0xc158d041022ca2cc,0x55174446086c8668,0xac96132492492488,0x1b00361108c0011d,0xc8c3101000d9088,0x57c4886068341a30,0x680014104104124,0x144a000080000c2,0xe75cb8b75f385145,0x82490000400143a,0xe62c3ac3ac0a0580,0x2001008012492a,0x480055c00300c800,0xc000004d818240b,0x60a0000000283ff0,0xa387582ae0502820,0x845b05b4104012d8,0x5029002b00200b6,0x731453d93f31b,0xacc6f5c514515040,0xb690009000000141,0xff84dc3ac14f0281,0x4000001008012489,0xa780060210000,0x30000021032081cd,0x20000000283ff097,0x875817e050284e01,0x208e84d04e18c092,0x1ff50d90c7248843,0x6450436455412404,0x19a8d02083620282,0x6815816505141b29,0x2a90d8aa8b295252,0xad040208e8213098,0x1233238e487fe490,0x4364554884364124,0x418340a51904202,0x5b4ead8c4c528141,0x43feb65a2aa4b0d8,0xaa8a29564a012029,0xc742613042624851,0xd436471c92210d91,0x410d9158a2a24008,0x966a340821250426,0x102b02ca0a283651,0x486c564594a92956]:=by decide +kernel
+theorem a5:Q 80 [0x753a00000025213b,0xdc35f0ffca652050,0x984e086bc411c634,0x1027026130984f06,0x608cb32433f19664,0x31c863e2accd9c9a,0x1df92530c66334e8,0x4c0c00000004a42,0x77b867e19794ca40,0xa08306810528c840,0x4b68268158165050,0xcbada4259525521b,0x15514b2a95295641,0xd0300000009484ef,0x70c7c3ff29948142,0xa08000002297b6,0xf70c3cc5c1df1770,0x504418d81052e284,0x94109840ac016828,0xa2c6a8a4362b22ca,0x5494b297f590800c,0x6800d4987d881303,0x301019a24010bb89,0x254cc40d031a0d03,0x340069b13194056,0x800011976dee60,0xe14785de2ee0a0ac,0x10c8208329120108,0x9080c0018000d65b,0x8ef66327e6bcf357,0x7850988260c410c6,0x3410c6130984dc09,0xc3426c98e77c10d3,0x6498b8cb3249838a,0xb324d3672431cc80,0x2b24130300001197,0x6dee62e16f837e2c,0xf828220d020a5190,0x92821308115ac0b2,0x8285bd6d212ca362,0x90d8ac8a595252ac,0x802b04060000232e,0xdbdcc1c26f0b3c5d,0xc150800c00346020,0x4c0cc040d4480216,0x7124aa1881a68069,0xa0d00d340068cec8,0xeb2f133b23acb853,0x853881a208e89141,0xa48409249215f924]:=by decide +kernel
+theorem a6:Q 96 [0x82000000000,0xbdc18f9830eb1c8,0x5d81504090080000,0xdf8a61671c82,0x9e17605002a80082,0x1049240000000009,0x69d54b8a290fe451,0x4514000400000012,0x929a97875e0b083c,0x140a160a08000009,0x494d970e7c1632e0,0xa0500a72010e7880,0x4718180082a12520,0x38e0000,0x6020602010242001,0x200000a29857c1c7,0x2811e050b041041,0x8912208b7c20300,0x603006b2d96cb14,0x5359628b858238c4,0x1cc10518b8f27042,0x9c2994ca653c05b4,0xa7196648f1e32cc9,0x22f782b322f79a1d,0xf9268cbc2c028060,0x4a4a6cb8f1e0,0xb197050285808060,0x4a4a6cb8bde0,0xb0dfc140a8400d00,0x1460014c2d42190,0xa1086fc482a64406,0x9a00a6834034d006,0x68580500c000009,0x494d9717bc160ff8,0x2815144208208221,0xd051080000058000,0x12d25bbdcaeba699,0x69058a100e800000,0x12909dee1b78eb9,0x4ca40a0830636041,0x4b8a10141340ac33,0x6be2941451635495,0x486c554594a92956]:=by decide +kernel
+theorem a7:R 112 7 (p [0x450,0x41041005a2ea0884,0x12a9739d,0xee5c5927c1cabb54,0x5010401000000001,0xd706de1870eb1c85,0xd814201024020000,0x1962985dc720ab,0x801e050410816d04,0x3a68320140a3da00,0x2d80016c1cc007b,0x659eef6637598e4b,0xcae47c2284010000,0x73c1af9830,0xeb1c85d814248100,0xf1c19f98,0xb0eb1c80ee054102,0xda05000000000506,0x5e16f0eb045c0a05])=true:=by decide +kernel
+theorem safe:∀ i t,p9u3d3 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (A (A (A (s a0) (s a1)) (A (s a2) (s a3))) (A (A (s a4) (s a5)) (A (s a6) (s a7))))
 end Cp9u3d3
 namespace Cp9u3d2
-def R := chunk B p9u3d2 p9u3d3 119 9
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p9u3d2 i n := chunkSafe Cp9u3d3.safe ok
-theorem a0 : Q 0 [0x24934515511b1,0xd93246c511b1d44a,0x94a891949ab1eb04,0xfaca5cb34ca351a6,0xc25384563307fd5e,0x7082fc24b8425d96,0x5964e6cdabb64776,0xaed91dc26b2c9ced,0xb576c8eed5db23b8,0x6db423ed5db2c5f6,0x843b23bc4db57673,0x3cf3983fb297e23f,0x6151c2a385470a8d,0x24895a14ce851ba1,0x46e8522913b4299d,0xa37428dd0a4702f,0x5a80786680786680,0x78d46e39920efa12,0x41bc90675e93eaf7,0x436aef4309f7e861,0x5fd0dabbc6c213d,0xc200fa18415f1b0,0x84c5145145771c28,0x228a28b88a2f22f3,0x8504514517914478,0x8278248228381141,0x970238328aee1693,0xe7a529c8679f4a7b,0xd24b3ef4d7a75924,0xf748e9aa49923623,0x63aa2254a5232934,0xffd4580dd4b8f7a2,0x5ca357309f3c294e,0x333cf25a7bc29af0,0x81fc3aa44ec7b4ee,0x580dd659659d6c0b,0xd63966b27de59d27,0x1789c4924eede775,0x34e01fd803f1fb9f,0x3a4d29e1679e933e,0xf49b83a4cfbf5d41,0x41041055c0c064a,0xba0820ca0e06031,0x1079041a61301888,0x2239409e601f0715,0x70325c02fe9f3fb3,0x2e033cff53dcfbd3,0x5fdd7d25c9268a2a,0xa2363b2648d8a236,0x3a89529512329356,0x3d600fd14b9668d6,0x613e78589c66c5e4,0xb6ff8535e1d61007] := by decide +kernel
-theorem a1 : Q 8 [0x24364,0xd148a9b264a23623,0x62a895144573295b,0x49763255ca5ca361,0x68f8539c6684e6b4,0xef8535e10ef8441c,0x5a15015030002,0xa19168019c02a0e6,0x1cc0150b8e942aa,0x8b8e1708d6bc469c,0xf7b427119ac466b3,0x99ac37f5924d11b1,0x5514764c91b15511,0xb112999577115144,0x75b255b495226c2b,0x5f0a738cd09cd69d,0xf082fc29af084b9a,0x680fd0ff3610f734,0x7709b08779a5b019,0xa9389c39b364709b,0xe6cd918ce170a83,0x80d13c660319a0cd,0x4478666930e78437,0xf6763f7f70aee10d,0x78427084be076594,0x4683a65902492492,0x4e88ec7bdbb78176,0x4db063ec16fb6c14,0xfb04fe263648ac16,0x11e486793a920ee2,0x8a28a2e22ba28aee,0x141145145745e45c,0x45c2822b22ba288c,0x5144609208a0cb8f,0x60e3283831c1c45e,0x70b4a2e962721b17,0xd24ba7506f35d3a8,0x20820820ab8180c9,0x41741041941c0c06,0x220f20834c260311,0x447285fcc16f190,0x719a4b82bc1c71f5,0x17e8ac0610feea0c,0xe6bf497eeb249a23,0x63aa3aa4992363a8,0xd8a2257329529516,0x38f6b053e88d351a,0x9186370a538ccf3f,0x54f7852be13ef875] := by decide +kernel
-theorem a2 : Q 16 [0x244ec7b4ae59,0x61cf59655e4c71d5,0xb956b2c9f79525b7,0x89249256671ef1b8,0xec37f8dc6ec35e32,0xe53d9aa7a338b7ec,0xcd7b313f0773ef49,0xeba4c30b16c16161,0x248241415bb1ec1d,0x2e928d86fe020e97,0xc0e24a648ac162c,0xe48db9226e4837c9,0x2688d8aa8a3b2648,0xd8aa88d8894cca54,0x51156e3dada4a91e,0x5228d84a70a738cd,0x9c4bd3be135c27d,0xf0eb249a28ea363a,0xa4992362363aa225,0x4a523884e22a2c35,0xfa592ac9145228d8,0x4a708ac662be24ef,0x384d70eb0803a854,0x2a4fd0cc91a750e8,0x5d6535cc343ceb50,0xe85d633e91842691,0x3b42b9cb4291d0a3,0x702f6280796351b8,0x6680784648cbe249,0xf57ba12463f63a1d,0xcb43d0c220f8dd0,0xe8743a13427a1846,0x1edb45fed39a13da,0xd6e73b4e62ef68ed,0xd709e39e39cff76a,0x239ced39feedd1ba,0xed39c8cf1c5bce62,0xceb3e88f6e8cefc6,0x67376739a1388f36,0xeb71f39aece62bee,0xb75bae49ce6a3d81,0x6492f3d6922afb12,0x71229fa52451f1a4,0xe27679cbc9d9e719,0x389d9e7193b3d132,0x54fc168ce4dec168,0xce0b0582c07a260b,0x19e89922339fec9d,0x9ecc4fc9399226e4,0xfb06eb2e4a4ce733,0x24464897930c1bac,0xb929311ccc9f4912,0x72612447c9d9ecc4,0x5c987db1800056d0,0x30005a0321903000,0x320e76887802a005,0xc19168b8e945c235,0xaf11a73ded09c469,0xde23359cd35c3ff5] := by decide +kernel
-theorem a3 : Q 24 [0x1965946f65ad,0xc83d9b59b481d91d,0x8cfd6511d94473c7,0x3c7b59b511d9918c,0xfdb64678e3ff6bb3,0xb28df8e6c0687f68,0xfbacffed9919df80,0xed5dda3de33198cd,0xc9ed518001cc2b68,0x18002d02d0a81900,0x730c839da7fe00a8,0x3205c70645a2e3a5,0x1708da1c46f3bda3,0x79cd3bce6f339a7b,0xebac86c9a2915364,0xd1446c5cc4512a28,0xb994ada6c64a92e5,0x1b0b43c32be3346f,0x79a77c29efeebeea,0x2d0a80a818002,0xd0a8b40190541cc0,0x39802a171d28b591,0x71c2e11a2c46f3bd,0xa379cde6734ef39a,0x7bebac92688d8aa8,0xa3b2689988a88d88,0x94ccabb88a8a23ad,0x92ada4a9136145c2,0xcb19a37bcd3be1d6,0x14f7f758b0c2e4b0,0xc2a270f382414303,0x82b761df581d2e92,0x8c0e2469c91582c5,0xfc979923ae49f7c9,0x27ba28a18ec99236,0x2aa236225332934f,0xfd451156e3dada4a,0x9946c75548a84a70,0xa738cd09c55d3be1,0x35c29af0eb21b268,0xa18aa92648d8a236,0x3a89529512329587,0x3d6d2c9532a3aaa4,0x51b08cfc22b198bb,0x8a7bce135c24b875] := by decide +kernel
-theorem a4 : Q 32 [0x104,0x10703019e82e8208,0x2a828e0603250415,0x41a6526f84c06032,0xdc4cf1906505d566,0xc0c9ea2fd6580d1b,0xfd65bcd3bfd4f7a7,0x5270076996c0e409,0x261391dd21b12bc1,0x6ecd31a2c6e99637,0x38ac4ea491782c8,0x3c91572497c92582,0xca0820d20ab8180,0x820832838180c441,0xe410613018882239,0xa020baacd8d07188,0xc97dd7d22701903f,0xacb14735fa4ba754,0x89d9a695c4aeb2cb,0x2cabc9927a97281e,0x5956b2a4b6f12492,0x4acce69e371d891f,0x1b8dd88df545ecd4,0x3d19c7ff66f3d989,0xfeae0e93d4104104,0x194157030180ba08,0x20aa0a38180f3250,0x41541a6130180f32,0xdcd388f33607188c,0x97d45faf7e0346ff,0x59626e6bf75a75c3,0x20e996076409049,0x252045bb34c6c48e,0x32c6e071d16372c4,0xa2c921f058fb9247,0xe489793a82082082,0xbb819282ec04104,0x1941c0c441e60208,0x34c2623c84c1e603,0x311bc45188838e34,0x1c66f517e90b80c7,0xbfd6588f9afdd7d2,0x5b2cb2cb65adc8bd,0x9b59b489d91d8cd9,0x65add9447b4f1ed6,0x6d5db323c59b6467,0x8ea1f6bb3b2f7f8e,0x6c06e4f690facffe,0xd991ca39e3dabbb4,0x85f1198cdc9ed447] := by decide +kernel
-theorem a5 : Q 40 [0x2a150150,0x802a1501500014,0x6452e7a0a201778,0x555141a408057672,0x99eca4fb25cecbdf,0x8ad39d9627a75000,0x168540540c000a86,0x406401405452c02d,0xf005271a2d16b385,0xa2e11b3b9cd27c87,0xde673159cd39ce69,0x4f0ea00555000808,0x540542a000280001,0x410c82d70c8545e4,0x1c51958028327283,0xfca4fb28dec9678b,0xfa13b279e43d4000,0x2b6819d680168168,0x640140057e1901b0,0x541902e38322d17,0x1c6cb43d8465311a,0x4f907a379cd09ce6,0x58e733cf19ea0069,0x8540057e002700d8,0x6cadc4a036000d80,0x280c8698b0325116,0xda01538a48052e29,0x249250e83ee349f3,0xc72af3c71ff3c716,0xf08f3cf85ea00542,0xa02a001010a8542a,0xc6280c869cf4,0x14402a70aaa2f208,0x28327283fca4fb2,0x53eca378b3a13b2c,0x5e43d40005a15015,0x32005a191680050,0x150d300a5c015687,0x4a2d645c76c2341f,0x11a4f8fba379cca3,0xce684e733cf19ebc,0xd0f9a1f283fcd0c4,0x653e6878b8ff3438,0x645cd51f3c88f1c7,0x98719687c8ef1287,0xc7994d9687c93fe2,0x23a7d96862327786,0x196878aee151c2a3] := by decide +kernel
-theorem a6 : Q 48 [0x9c,0x49efd668fa924f78,0x9c85e4e2712882c3,0x6482c90582c160b0,0x5926934b24d24364,0x80c0649266e49249,0x265e49263e492fb4,0xcf3c741f7d99fbed,0x16fb29c6cf9f5d41,0x41441941a412418,0xe30105104860824,0x380b80c067a4d2e1,0xa0d30933788a30d0,0x61309900699ef5e8,0x3e034580d16535af,0x1a2e9d410419419,0x41a4124180c07106,0x504860830170180c,0xf490dc341a613019,0x49b0984c8034cf7a,0xf41f01ea03d4a66b,0x19f3d3aa44ed0a4,0x742b2cb02f4a8079,0xf2cb524d2f1265,0xf89c4e3743a1371b,0xb675b3bb9ba0fa2d,0x16eb3277594dd71b,0x875489da148e8565,0x91b8178d403c8079,0x65bd24378931fc4e,0x271ba1c6ed09bb3a,0xc56e6e83e8b45bac,0x67dd653759f3c3a8,0x15540020002a155,0x4c5c000500002834,0x8641878642a2f20a,0x20402ce533d949f6,0x596c9838ad39d94a,0x7a7502d002b68180,0x32190cda92e00a,0x2ff0c8a5802921,0x9185a1916e37422e,0x11b3b9cd27c8bde6,0x734e7398ace694f0,0xea00a5854005fe00,0x2405406c00001406,0x452c90daa3a4b864,0x32c805de292db00b,0x7c93d702922b4cf3,0xc749f3c72f73c750,0xf3c754f15a53a4f5] := by decide +kernel
-theorem a7 : Q 56 [0x20820820a,0xb8180c9417410419,0x41c0c0798883c820,0xd30980c44111cc70,0xf1164105d566c683,0x8c965f517e97380c,0xa7fd658db9afd25d,0x3a8a8188c0728ea0,0x4105632fc5be494b,0xe37fc48f8ddf053c,0x9268a2aa2363b264,0x8d8a2363a8952951,0x232958ddd6d2c951,0xaca5cb28d3613278,0x4563328f23f79c26,0xb852be1d41041a41,0x6506524180c0410,0x4194121d26df0170,0x180c26030d04473d,0x24d9e1a0d2088e98,0x4c26401a67bd7a0f,0x80d1603458d3ad78,0xcf9e9d522768568,0x523965817900f1a8,0x70b5fe5900f126b,0xfbd269789c4e3763,0x7438dd0e861d9d6c,0xeee6e53d5a1dd653,0x7594dd67cf0ebb02,0xc9c4c0c1c893b126,0xbf89d11a0e990249,0x24cda23b1ee4db6d,0xb1a7ec48ac1650e4,0x9ab93a9232e49fb8,0xa2e228a2e2231446,0x2bb8504514517917,0x9171170a08a2f228,0x8c5141241141971e,0xc1445c41c08a0ea7,0x5a4564327fa75a75,0x18f35d27ef21b268,0x8d85431d524c91b1,0xd46c51129194a94a,0x8a5c7b58d3d648a3,0x522a129c22b1993b,0xebac21df0883c24b] := by decide +kernel
-theorem a8 : Q 64 [0x145145,0x145428228a28bc8a,0x8504514507022828,0x1141529b7ca62f49,0xdbca4de3ce21f282,0x7a15022a045c2a05,0x2b1b3e30f24b5f1,0xd7e267c3bf811c10,0x4104105597030192,0xfa0820ca0e060311,0x7904184c0622c84,0xc1e6680c4799b1a0,0xe31192fa8bf4c1c0,0x659feb2c75cd7e92,0xe9d6493dd1454d51,0x1b0c99236288d8ea,0x254a5448da1388ac,0x74eb6964a99491e5,0x228d84a708ac6658,0xe4bef384d7081fc3,0xae14188c0720414b,0x1afe2ff24aff1cbe,0x257c74f80dc10410,0x5140c44180820a32,0x40602b405d80a912,0x322269a39a56edb3,0x9f559279a38e6817,0xa44ecb1cbacb34d3,0xb9655ac83796f506,0xd56a6f89c4924928,0xaadeb6ddb1c7e96d,0xd8dff636e4776cd5,0xccff665ee8ce55fb,0x379eccd619e7de93,0xd4540c46033215d8,0x2820ac66f8bbc92a,0x7c71f8e1f0dfe0c7] := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p9u3d2 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (A (A (A (s a0) (s a1)) (A (s a2) (s a3))) (A (A (s a4) (s a5)) (A (s a6) (A (s a7) (s a8)))))
+def R:=p0 B p9u3d2 p9u3d3 119 8
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p9u3d2 i n:=f7 Cp9u3d3.safe ok
+theorem a0:Q 0 [0x86800,0x1380082190c891,0x1448950c54001510,0x8546030c6f26d21b,0xc1f3c9bc9a3bcd20,0xe840126090090000,0xcd32066822d851,0x59088d3922108542,0xb84200e7911d26bc,0x1f3cf3cf3c8df150,0x800181200048010c,0x8908642294dd5a25,0x44890c85400151b1,0xbc9b486f07cf2685,0xf379344bedaca3ff,0x1a3df726e3477e17,0x5c239d9b33dc9b8d,0x1748c366b379d496,0x1bd4064bc29bc88c,0x739a37c062caf5cd,0xe4d1ae68a6897000,0x5800100249201,0x806403180a800018,0xe00b700014e009f1,0x59494c47c19f058,0x1dd0801ec1201200,0x19a6442800067,0x15908908920c1910,0xaa00c7108c00a2ab,0x480e578a28a286fe,0x45150800240002a0,0x9002a8008128e622,0xa2480990aa2fc016,0xe30840180af10c22,0x8b2d3a8871450cfc,0x8a28a2a100030240,0x2400021812300044,0xcc544554183200a7,0x6c30c28a6d21b5,0xd8a29abb357628a8,0x4000048030240086,0x10c091045541a2b,0xa0b8027c0184230c,0x361453690d87f145,0x342f8a29a25f6d72,0xf1a3bde9a3bde9b,0xb52da0f1a3bd2335,0xe7bd3706c479a3bd,0x65786c43e5186f1a,0x3b41aed061fe59be,0x2394d1d9a3b34766,0x8ec04a0068c0d181,0xa30346420068c0d1,0x81a3014605306ad4,0x6d6a036b518606c,0xee0d81be06752c1,0x54a0d379069abb06,0x9a17c1a6f231a283,0x4d00e0d342b8c68a,0x84009c0000085065,0x1cc00040cc86109e,0x2480003008e150a8,0x28aad2035d8a28a,0x2aef914542094004,0xe000086032240104,0x5468ae89a8003718,0x320018618514da43,0x6bb1453576683f14,0x5420093048001b80,0x336982f0c819a,0x66005634c41240,0x630a8d801f000781,0x4511d26b5d88d762,0x8a235d8a2a100048,0x5412005500002,0x51cc454490132154,0x138007c42a803002,0xe28b2d3aaec51577,0xc8a28a2a10000120,0xc09002180030244,0x1155068ae82e000f,0x6108d8514da436,0xbb145357628a6807]:=by decide +kernel
+theorem a1:Q 16 [0x5,0xb975c5cb5341f286,0xe50da0797d0dcbac,0x8cb72384fbb0d96e,0x572396e61b94064b,0x19ff0da2f5c586e,0x67a92c367de37bd7,0xd496f1f50d8ec367,0xbc361b0dd6f0d8ed,0x812609c40000188,0xca15840089312c6,0x7189c910c01ec0c0,0x660f6150051446eb,0x4de2d06eb41bac51,0x45150d0000027000,0x430191222892862,0xa0000f6150061851,0x4d7586f16ebe4514,0x5145150804ac1201,0x200000640cc0cc04,0x45618c469c91084,0x2a0678420014511b,0xacd78b41bad06eb1,0x4514542000604800,0x1200030242180899,0x362689512240cc2a,0xa8d8514d7586f,0x16ebe45145145140,0x1001080f3891,0x1803be000a80,0xa800434f292997f8,0xeb875e2ed0825000,0x682400864484321,0x68ae89a89123064,0x15186049230359,0x66d21bc1957759bc,0x9abb345434000341,0x200010c021912208,0xaa8898a8073c00a8,0x54600924618d33e6,0xd21b2ee53dd66f26,0xaecd1508024c1200,0xe780036e138e19,0x10a0827185642249,0x10c191a100df8c30,0x6bccbb2f77480cb,0x780f90193f0eebb1,0x18a0000008008292,0x910180640540540,0x6fc001500011972,0x92996786de13781b,0xd080018120004801,0xc09086422662aa2,0x448c19000546c30c,0x6b2cda4378325eeb,0x379357668a840000,0x48c0900008603224,0x210455126fa89500,0x35e150a803618635,0x966d21b2be49dd66,0xf268a68070683532,0xd06e1a706834c6cb,0x18de420c1a0d7d99,0xf18d150801a30005,0x181a30298356a10c,0x300dad41b0cb8905,0x5283618f068341a6,0xf20d34838c0d0683,0x41b85069a61e5669,0x7f34c78336a6fb35,0xf65dcdf5f6680e13,0xa0deb9ac341cad06,0xf5e56c37d9a03258,0xcb7a0cb3c6f9180,0xff6f1c068345a0f0,0x6239980c96831da0,0xcafbecc6fbe2e831,0xd805391d62570ab8,0xe60853c0b0a38d04,0x1875cdd8e608285,0x9cdd811c0194c073,0x92980ca65329ea05,0x2980c1ae7203e600,0xc064fe20e13782e4,0xf1608c068b9cc25f,0xdc9f15e08f9e60b,0x93c3611f8030191,0x7868a2a100270000,0x3141945b0821033,0x127890f922000180,0xcc4215039e44749a,0xf07cf3cf3cf23fc5]:=by decide +kernel
+theorem a2:Q 32 [0x8a3151a0d,0x410224a2cc45c72,0xd051821b1992c264,0x5df09d22b2491594,0xd25bbdeab9f5b2f4,0xd34d2a8a9400d180,0xc0001d0ca15845b0,0x8006c6445be24830,0x341b80340a6941de,0xd0fbae9a69a69a4d,0x151031b041045518,0xaa22b74446092492,0x1b16bcd1592c8492,0x1c9249ac7739def5,0xc5eab3cbfe0f55d8,0xc542018d0018c47,0x46203289080115f8,0x363224430068181a,0xd18dd580636588e,0xf683f1663c198d63,0xa0d761b15d120634,0x115f8820759655b8,0x6632eba198ec1348,0x618e130d36454f24,0x8a5e49143b2d677b,0x1aaf019ff0196f1,0x1ebb358a888a8d06,0x820811251662a8da,0x222cc10d90c96132,0x2a784e92c9249356,0x59cef7aa9fd71659,0xf07acaf018a8400d,0x180c00102619180c,0xc040036422297122,0x68341b81a007db2,0xc477b3ef8b41a8f4,0x1e0d06bb0d8b9978,0x77ac77c3b31b2f0e,0xcdbff8766f07c3bd,0x4e703c6e371a3bd5,0x30da8737505e3477,0xaa7f35f6aca68ecc,0x69dcd34d1d9a3b34,0x7668ed0800004a09,0x2a8900200b0158,0xaaa9bc4922182671,0x82a0924000014595,0xd7ae2c515d7c8a28,0xa2c0000020100241,0x4290012b81804d8,0xc000300c81058,0x8bca683e157897e0,0xa82b005412000005,0x5001025322092426,0x24c0001248030c46,0xa8a2ca89f540e28,0xa51f914514542010,0x30484ae000000db8,0x527805809b0836c0,0x564224910c211a10,0x1238c3008dc51776,0xf7c067fc06eb0193,0xf1451454200a8240,0x24000b448011c,0xc02c4562a2491423,0x846c00108c15145,0x96cbeb8b14526fc8,0xa28a280000020000,0x2491201502100247,0xc042001801058,0x87ca67de23f84be0,0xa840012005412000,0x154002462108a890,0x997d50c802371b0c,0x21184200a2ca85f5,0x3de28a47f9145145,0x2d96f575cb5345f2,0x86e50da279690dcb,0xab0cb72301c27959,0x6e56f39693d96c06,0x4b01bdf0da2f5b2e,0x1b75eb5bc3687e37,0xd3a92f9b80c37486,0xd0b86c061ba43723]:=by decide +kernel
+theorem a3:Q 48 [0x2100048,0x541200550011c,0xc129911512484c84,0x70e360155401842,0x155451655cfaa9f1,0x4536fc8a28a2a081,0x210009000019785b,0xf14b86fe12386ee0,0x53a100001200c090,0x218043224411551,0x131501bb80150a8d,0x80d86c6b273690da,0x8f47eeb379357668,0xb045445402e08208,0x8c5514daadbe5a0a,0x20a324934661b1b3,0xcd158cab24926b4f,0x2f8ee28a28a69f91,0x45145420068068c0,0x2d0b519326c4c2,0xb511af8360ac410,0x603034606834d00c,0x74b2d9628a636598,0xd9628a28a05b044d,0x81a011af8802c000,0x8490003009300000,0xd3c09494d43c6a,0xf05865e0a8630085,0x90c824000018a646,0x2800a3312620920c,0x1263064000014556,0x94da7f14514531fc,0x8a2a1a0006341a09,0x86048c021113,0x1511550609301a78,0x30c301453690da7,0x714534779a41c516,0x89365a38563220c,0x608212eb31d8e94e,0xdb6d9a3334661a6c,0x8cde49197c8c7e46,0x5d2cb65b8d9f8a2b,0x2d9628a28b042463,0x1510418c08928b31,0x171c741441461b19,0x9a2b233784e9a492,0x49ad2cb658a28a2b,0x2f9145145822a318,0xa882083145945988,0xc741441461b199a2,0xb24915d24926b4b2,0xd9628a28acbe4514,0x5150801a30340000,0xb432b50b508206c6,0x4465e20830341b86,0x32e941b2c51506,0xc9d06cb145145420,0x68c0d000185a32d,0x42d42081b19118f8,0x820c0d180370063a,0x596cb1453199f31b,0x2c51451514463608,0x2088c55115aac5e3,0xa0a3049248ac3630,0xf9a2b2584c92494d,0x25bbdeaebd583d34,0xd34aa2a58c031a00,0x1d08b63264d8984,0x8bfc1b21124180,0x68c0d181a0534f4,0xef68bdd74d34d34d,0x268aebb05634117f,0x882084bacc763a13,0x7609a331931e4e33,0xd3645df24322df8,0x6392534c27bd80d7,0xb80defd34d3488c5]:=by decide +kernel
+theorem a4:R 64 8 (p [0xa0,0x8208208620a40100,0x55b782d8b,0xaaedd54de79c87aa,0x13c209040000001b,0x3861f16b875e1338,0x3be023a10004e000,0xaca005500102462,0x20924265f5420003,0x6006108c15145958,0x3eab3c514ebf228a,0x28a8412800138018,0xd002180432244115,0x51126fa8901d3801,0x50a8c06c30c6b2cd,0xa436b1d2fbacde4d,0x7e68a1204804000,0xd7c2ff8afc3970,0x95c3a700dc104224,0x204a080248040281,0x15800004804e6,0x8f95bc2e7e149f8e,0x3e05e8400072e001,0x824010a01908429,0x985e788249094d30,0xcb20071e156406fe,0x196460636aecff76,0xbdc06abc06eb01f2,0x33d7623150409481,0x1200003370bbe2,0xa70e3c38706fc0c7])=true:=by decide +kernel
+theorem safe:∀ i t,p9u3d2 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (A (A (s a0) (s a1)) (A (s a2) (A (s a3) (s a4))))
 end Cp9u3d2
 namespace Cp9u3d1
-def R := chunk B p9u3d1 p9u3d2 72 9
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p9u3d1 i n := chunkSafe Cp9u3d2.safe ok
-theorem a0 : Q 0 [0xec7632,0xe3b18f1daec76a31,0xd9a3c8d77a35d8ee,0x863bd18c3aec5ffa,0x65aebb17741f99d0,0xd462b3576a732710,0x7658acdbc5665e89,0xfa8ec762de3b1671,0xdaec76a309c8e473,0x3d1aec76a309e8c5,0x7d762afd341aec53,0xec660ea3518a3953,0xa2799387f97b84b9,0x5781b92b9fbeb2ca,0x43a6913f947626f2,0xfb2fa25f296c874d,0x36397a69371fb2fb,0x63974749f790cb5c,0x70b0190c0683974,0x7eccd2624feaee91,0x1ff445f679ba667e,0x84fd10fd516d8e20,0xedae1fe11e6bd496,0x3b1d9f79a387b8ed,0x763b0ef1d9f79a3c,0xce46bb1da0ff4ce3,0xca3ce3cfbcb1fa6b,0xb0e7b1d8e861bfaa,0x2d13d967ee5eef33,0x77659bfeba9a680f,0xd0d73610cf347709,0xb08639a5b019a938,0x9c39b364709b0e6c,0xd918ce1709c780cb,0x5c660319a0cd2cf8,0x666930bf842df676,0x3f7f70aee10af842,0x7085384f94db3c56,0xc7e12e11ef302f27,0x71d8ecfbcd1c21c7,0x6bb1d83f8ecfbcd1,0xe67a35d8ed07e467,0x1e51e71e7de58fd3,0x5d83bd8ec74306f3,0x5a1ba279b79fb957,0x9acddcd66be0cfaa,0x28a28d28c289a134,0x4b6684d12da28d32,0xc289a1344b6684d1,0x2dca4334066a0d1a,0x99a8346a7e82f9a1,0x3a415fd04f465668,0x4e1047840fe5a1a8,0xe36a31593381beac,0xb02f3596cb753958,0x1396c07cb6132dd4,0xe5733d1f0e46132d,0x963947a0d37d0753,0xfd80b807cac01e86,0x4fe4de89e65e7ee4,0xae4b37f27735fd75] := by decide +kernel
-theorem a1 : R 8 7 (p [0xa28a28aee38504,0x5145171145e45e70,0xa08a28a2f2288f12,0x3f04904507022832,0xe23705117107523c,0xf48cb90c5be913fa,0x48bc35c21e902792,0x4f748e9aa4992362,0x363aa2254a523293,0x4a1d45887d4b8f6b,0x2452451b08efc231,0xe331671370f78433,0xe12278407d22763d,0xa772c43eb2cb2ceb,0x642eb1cb3593ef2c,0xe938bc4e24927238,0xf7a9a76207d87dc7,0x5c6fd2630f0b15f4,0x9907a4c49d2617e0,0xbe02e28a28a2e22b,0xa28aee1411451457,0x45e45c45c2822b22,0xba288c5144609208,0xa0cb8f60e20705d7,0x41d48dbd22fe4315,0x7a47fe911f0b7077,0xa415e493446c7547,0x5493246c751b1444,0xae652a52a2c71ed6,0x1f7591a8c234f08b,0xb8cc53c45c39e11e,0xf842be1047442688,0x4d133f450748f3a2,0x138477d1099aa344,0x268a34cb0a26a268,0x4d12dca4334066a2,0x6a0d1a9fa3ae6d26,0x84e91cf361342708,0xe39a133426a31593,0x38a3eba84f9ad464,0xfe67e8331f5473bf,0x5975184d461360f9,0x1933e8c99ccfc99c,0xcfca1c6fd4636ea3,0x1af518d3a8c67d46,0xa368f3576a72a745,0xa2ca686f1b26fd75]) = true := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p9u3d1 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (A (s a0) (s a1))
+def R:=p0 B p9u3d1 p9u3d2 72 8
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p9u3d1 i n:=f7 Cp9u3d2.safe ok
+theorem a0:R 0 15 (p [0x21002700,0x2141947300210,0x3321851f8920000c,0x11b8c210153cea99,0x70196f549faa8bc6,0xb8875413a104a002,0x7000043019121082,0x2a345744d4010f8c,0x19006030c69df34c,0x786cb39371ee68cf,0x35139a07d08024c1,0x20043e00000cda68,0x5c32066801984158,0xd31049060c8d8040,0xe01f73ae6fc4661c,0xd657c4683c4649c4,0x62fc2f81742007b0,0x4804800000669910,0xa0022dc564224224,0x83064040e15c02a6,0xdd52fe032aea9ff5,0x48f8b70eea857420,0x60480480004302,0x460108998a88aa83,0x6403ee00d8d34e6,0x9770d94f22e39cd3,0xde68af3423ef77a4,0xb0c951aa79f7a69d,0xfdee1def49ca82cd,0xdb6f754d54ded713,0x9464e4cd3af95dea,0xa73f1bbd34e3ef77,0xa3ba7b651c5144ff,0x228ac351e4e97a57,0x898efd1dfa8b51e8,0xbfdbce473361a2cd,0xf8ecdb8ecd78ecd3,0x8eccf8ec76cba596,0xcb14565f228a28b2,0x3a9997f4c7fa3bf4,0x77e92d47a2ff6f39,0x1b0d868b30e3b2fe,0xc3258ecbbadf458e,0xc774d35def641dd7,0x4d34d2b9c5a9fa5b,0xfd2cfe8efd1dfa4b,0x51e8b618ee463bf5,0x1657c7655d864b1d,0x94fb992c763b28ec,0xb5cf7b1ff8b12f83,0x6ebb54e282d501a,0xaa93f56a64dd5955,0x9497aa4301aaa92c,0x16c31188e505cb73,0x5516a92c064bd4d7,0xa80f52580f372a2c,0x4649e579aa47e522,0xe0399aa8b97d9487,0x8a2cdf20f3bc7f88,0xfe4516a753c9b671,0xef5378ec3c77d4c9,0x68b45a2de7235bec,0x345e6e3bc6f2592d,0xe639c964b998df14,0x575bad53e2dd7c8a,0x28a2edaca35f1a33,0xf54cdc68c7c43d70,0x8e766ccf30cdc6cc,0xf48c366b3627a92c,0x37a80c97a466a2c4,0x62fcd16e0325ca97,0xcd799a2bcdf4d14e,0x27d9739e982e25c4,0x7bac17aeea753c9b,0x6710f5378ec3c3fd,0x4c968b45fede7235,0xbec345e6e3bc6f25,0x92de61dc964b9986,0xfe795cf4aa7c1f3c,0xf3c867176249571b,0xb7b887bdc43272a0,0xb376f730f7b886a8,0xf6b946492f28c92,0x59a17f7aa8579427,0x9243de9a11cd07e6,0xccc514774f6c1b8a,0x282fe6a6432590c1,0x390c0f90fd2192c8,0x68bfdbce47e90d17,0x9b51b9f5192de605,0xc0790c03ccc51573,0xd2bb5d8a2aef9145])=true:=by decide +kernel
+theorem safe:∀ i t,p9u3d1 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (s a0)
 end Cp9u3d1
 namespace Cp9u3d0
-def R := chunk B p9u3d0 p9u3d1 15 8
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p9u3d0 i n := chunkSafe Cp9u3d1.safe ok
-theorem a0 : R 0 1 (p [0xb65ba9ca,0xc3b96c3796c265ba,0x9cae67a3e1c8c265,0xb1fe31d06c5d0753,0xfd8670985f098570,0x9e11d4383f45e0dc,0x1782703e05c07807]) = true := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p9u3d0 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (s a0)
+def R:=p0 B p9u3d0 p9u3d1 15 8
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p9u3d0 i n:=f7 Cp9u3d1.safe ok
+theorem a0:R 0 1 (p [0x2a643,0x2590c3b90c3790fd,0x2192c868bfdbce47,0xeb0d179b519d7519,0x2de619fd0bfe8570,0x9e11c8f83f1be0dc,0x1782703e05c07807])=true:=by decide +kernel
+theorem safe:∀ i t,p9u3d0 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (s a0)
 end Cp9u3d0
-theorem close9u3 : ¬Possible full target (MorningSuffix.rootState 9 3) := Cp9u3d0.safe 0 _ (by decide +kernel)
+theorem close9u3:¬c2 full b4 (b7.s1 9 3):=Cp9u3d0.safe 0 _ (by decide +kernel)
 namespace Cp10u2d7
-def R := chunk B p10u2d7 (fun _ => none) 0 8
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p10u2d7 i n := chunkSafe noNext ok
-theorem a0 : R 0 1 0x16b = true := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p10u2d7 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (s a0)
+def R:=p0 B p10u2d7 (fun _=>none) 0 7
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p10u2d7 i n:=f7 jc ok
+theorem a0:R 0 1 0x1d=true:=by decide +kernel
+theorem safe:∀ i t,p10u2d7 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (s a0)
 end Cp10u2d7
 namespace Cp10u2d6
-def R := chunk B p10u2d6 p10u2d7 1 8
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p10u2d6 i n := chunkSafe Cp10u2d7.safe ok
-theorem a0 : Q 0 [0xb5d,0xac03807b98005141] := by decide +kernel
-theorem a1 : R 8 7 (p [0x6bc11450,0x8060a28201ee76b]) = true := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p10u2d6 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (A (s a0) (s a1))
+def R:=p0 B p10u2d6 p10u2d7 1 7
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p10u2d6 i n:=f7 Cp10u2d7.safe ok
+theorem a0:R 0 15 (p [0x1f34e820a4,0x8a4410407e5baeba,0x380fcb041051041])=true:=by decide +kernel
+theorem safe:∀ i t,p10u2d6 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (s a0)
 end Cp10u2d6
 namespace Cp10u2d5
-def R := chunk B p10u2d5 p10u2d6 15 8
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p10u2d5 i n := chunkSafe Cp10u2d6.safe ok
-theorem a0 : Q 0 [0x20,0x830104100e002282,0x1e0208208b05042,0x9102941649202a09,0x515d14515d80100,0x8a28a28208b00201] := by decide +kernel
-theorem a1 : Q 8 [0xa0402010410601,0x540400059249018a,0x4924924924920324] := by decide +kernel
-theorem a2 : Q 16 [0x1804400,0x14008800014500,0x4100e0a04140c1,0x451403202a414514,0x580804106020820a] := by decide +kernel
-theorem a3 : Q 24 [0x20a03c079e7b9802,0x140150004028028] := by decide +kernel
-theorem a4 : Q 32 [0x504000030,0x1153a0c045145164] := by decide +kernel
-theorem a5 : Q 40 [0x2,0x8190106405e0bee6,0x7d87fccf609c504,0xf00f800000402e00,0x5c500000002e0c] := by decide +kernel
-theorem a6 : Q 48 [0x4f02784f03e,0x79c508e0fc580dc5,0x14514504e28a09c1] := by decide +kernel
-theorem a7 : Q 56 [0x8228215e404,0x1041041808208570,0x8f7307e0dee60002,0x402e03d705f73] := by decide +kernel
-theorem a8 : Q 64 [0x490030021000180,0x8140a0514540c808,0x2248124a41010602,0x80810000020857] := by decide +kernel
-theorem a9 : Q 72 [0x200a1010020,0x404440505d045,0x50020100aa080550,0x28a2033020822406,0xa0502822c046492] := by decide +kernel
-theorem a10 : Q 80 [0x20,0x124901624920be08,0x3011600402082282,0x15e4041062901484,0x80000800a435d878,0x482008028487784f] := by decide +kernel
-theorem a11 : Q 88 [0x80086000,0x4100040020410418,0x8408a0104100832,0x9608008a0a064041,0x94b0449240602283,0x29724819c6000405] := by decide +kernel
-theorem a12 : Q 96 [0x1dec78a28,0xa2c1451451451437,0x86f0def5c0000002] := by decide +kernel
-theorem a13 : Q 104 [0x1ebbd70407858e01,0xee08228a1dc1801] := by decide +kernel
-theorem a14 : Q 112 [0x3013ce05,0x145160a28a08229e,0x73ce08a2c1657987] := by decide +kernel
-theorem a15 : Q 120 [0x31,0xfa1f030000800a0,0x800a0100820c101] := by decide +kernel
-theorem a16 : R 128 7 (p [0xa28,0xa81808285008a28a,0x28a0800000002804,0x5041920041140002]) = true := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p10u2d5 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (A (A (A (A (s a0) (s a1)) (A (s a2) (s a3))) (A (A (s a4) (s a5)) (A (s a6) (s a7)))) (A (A (A (s a8) (s a9)) (A (s a10) (s a11))) (A (A (s a12) (s a13)) (A (s a14) (A (s a15) (s a16))))))
+def R:=p0 B p10u2d5 p10u2d6 15 8
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p10u2d5 i n:=f7 Cp10u2d6.safe ok
+theorem a0:Q 0 [0x12291,0x48a45245249248a4,0x9248148a49249028,0x149248140a490292,0x480382122803a492,0x4524920522924920,0x5229248156b48a39,0xa05029229248a492]:=by decide +kernel
+theorem a1:Q 16 [0x900f01ff,0x381820140a408201,0x451441053a8a4410,0x8824820a49240a24,0xa282682681492480,0x3a49245240a48145,0x248149248149240a]:=by decide +kernel
+theorem a2:Q 32 [0x2281408208208,0x2f05f4b03e87e969,0x304e8827040fa492,0x49202e92405d2492,0x4901749249249249,0x244142b041052492]:=by decide +kernel
+theorem a3:Q 48 [0x922,0x82ba49240a4920ae,0x11f960fc1ba6c149,0x2492480ba46dc17f,0x2dd04138213c2781,0xff98211c1fba0837,0x75140a04ee8209c1]:=by decide +kernel
+theorem a4:Q 64 [0x48149249248a4,0x9249029029020ab5,0x828a49240aada451,0x2924900024020082,0xa49240000249205,0x24810414924920e8,0x900000024924,0x9240a49249249057]:=by decide +kernel
+theorem a5:Q 80 [0x2481492482,0x9a4924902924914,0x9040a40829229218,0xa052492001031480,0x22120310000ce8,0x209a492001000000,0x200002fa41229249,0x2450574924802914,0x9249d492492a5a1f,0x490292492489f84f]:=by decide +kernel
+theorem a6:Q 96 [0xd,0xb9b7403dd81ba83b,0xa45d41dd02910eed,0x7d27524922920de1,0xbc379b74e8292492]:=by decide +kernel
+theorem a7:Q 112 [0x2be7f34824134924,0x9140205241245249,0x148fcdd093a9248a,0x77e7f309d49a38af]:=by decide +kernel
+theorem a8:R 128 7 (p [0x1d40008800048a4,0x9229228ba8a09a45,0x10410824924e8292])=true:=by decide +kernel
+theorem safe:∀ i t,p10u2d5 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (A (A (A (s a0) (s a1)) (A (s a2) (s a3))) (A (A (s a4) (s a5)) (A (s a6) (A (s a7) (s a8)))))
 end Cp10u2d5
 namespace Cp10u2d4
-def R := chunk B p10u2d4 p10u2d5 135 9
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p10u2d4 i n := chunkSafe Cp10u2d5.safe ok
-theorem a0 : Q 0 [0x4901,0x50582c98c800e082,0xa06622a741808b3,0x2a58a6d81772c28,0xb8514d145041c082,0x2e160228208228a0,0xc04104504180822a,0x62301c2c041910a,0x8188c066150aec06,0xb2020c466112912] := by decide +kernel
-theorem a1 : Q 8 [0x228a28a2f,0x208a28a28a08a28a,0x2a208a0a20815d14,0x5141145e45045045,0x145145145c28a68a,0x28a0e045145c28a2,0x8a28a0188c074141,0x9120411417410414,0xc141760208288a8,0x114100c064064162,0x9221240410414503,0x1106020828c90d06,0x2b405d8098d2891] := by decide +kernel
-theorem a2 : Q 16 [0x540c070aa02,0xc008041085143a2,0x80458e8aa0038a39,0x1451410702083858,0xc054460a28a0104,0x10503110602082a4,0x5d80cd390602818,0x8540e464070a0831,0xa08381170208a28,0x208228a819c8b202,0x2820e4082282e820,0x82a0a0828c045045] := by decide +kernel
-theorem a3 : Q 24 [0x4054821a04,0x8114140a10282322,0x8210a2820820a060,0x2ec04105480c0668,0xc06240c808008a0,0x1405144545141080,0xa28a28a1402a8150,0x4506023020826804,0x5180208b81041145,0x808a08208a018082,0x2820c041150a9217,0x22807cc8140820a] := by decide +kernel
-theorem a4 : Q 32 [0x4140cc4,0x1153a0c7f7164044,0xc0a96255f982a821,0x52c8215208518181,0x282052081081182,0xa0b1000188c0708,0x1488104105140c06,0x220820a3240602b4,0x602ec48a5222103,0x11901c82b0416448,0x5485408b24041512] := by decide +kernel
-theorem a5 : Q 40 [0x28,0xa28a28a2a5017401,0x40028200141c8548,0x140a40c9365b4494,0x49000188c80e4158,0x2091020805504105,0x3050798282e820a,0x200a28a0c0640648,0x919248b652404104,0x145030188820828c,0x90180ed0101780ba,0x9488c10540a68f16,0xab9050aabe01141] := by decide +kernel
-theorem a6 : Q 48 [0x202a1520851,0x8181028205208108,0x11820a0b1200c442,0x1a0a02064c82b00b,0x264080605a08c8a0,0x8052141070208381,0x8a222c150a014082,0x818a407640820a41,0x3918a0390560162] := by decide +kernel
-theorem a7 : Q 56 [0x1,0x164afd12ca28814a,0xb200202a58a60aa,0x96c0832820a0603,0x25041051520301e6,0x680c062950324a08,0xda0302afec303111,0x811b013ed8682e93,0x2081888408c807d0,0xa0aa45960274b4c,0x3f3642acb215031,0x115022e16020a912] := by decide +kernel
-theorem a8 : Q 64 [0x1203,0xfd49201bc98c80,0xc92020a80a8a0931,0x92003820820a9018,0x6e0820a69c80c04,0xf7334bc060292479,0x900bc104020820a2,0x114021004514204,0x152040e50551a3d4,0xc602080550410503,0x505d041440a81e4,0x10502a022a741808,0xae8a28a28aec1411,0x45163a2822ba28af,0xee08208b1022831d] := by decide +kernel
-theorem a9 : Q 72 [0x20820,0xa060311041441520,0x28c05d5a03018914,0xc88c80c4c832027,0xc06292440c524903,0x20c0649220629240,0x414883018882082d,0x2f240603b405180b,0xb1229488a0625220,0x475344a240a04104,0x145030104146480c,0x5680c05d8914a44,0x4104105a5d030188,0x82a40603b405180b,0xfbc48a5222082082,0x8820820828ad0505,0xd041170202e08263] := by decide +kernel
-theorem a10 : Q 80 [0x1,0x40c4420460a0aa4,0x480a81888408c141,0x548b2081888408c1,0x41548b2081081182,0xa0a058921702445,0x1500814104140cc4,0x1153a0c03f06022a,0x14188c070b010644,0x82002a820a06030,0x505d041450141041] := by decide +kernel
-theorem a11 : Q 88 [0x2c825415ad062212,0x4640ae82a828285,0x224120622102320a,0xaa4482062210230,0x5050a440048188c0,0x708148944a027c51,0x6c924925264a28a2,0x892be28a2db68924,0x96410210c1414209,0x40470811a0505512] := by decide +kernel
-theorem a12 : Q 96 [0x1041941c0c0,0x6220820e05f80c05,0xd9809e032c4799b0,0x32220bf20a082082,0x8180c44104152030,0x176601f80c459890,0x322228a28a28b010,0x4514514504174114,0x51663c822822822c,0x808ca2894516d124,0x924921812828e804,0x14446a44e254c92] := by decide +kernel
-theorem a13 : Q 104 [0x10,0x61417c1904560305,0x7f00c962010e20a,0x2043c580494822b0,0x1822b0507700c462,0x84145136185c0fe,0x30a36027c0e06fc3,0x2070c0e00ff1680e,0xe821520851900f82,0x19e048141028180,0xdf241019d080cca4] := by decide +kernel
-theorem a14 : Q 112 [0x820822a808a0f301,0x1720410411410411,0x5033916404507604,0x40705811341b0572,0x172c0e1a208100b3,0xa40461a0b8005504,0x142820a300a08301] := by decide +kernel
-theorem a15 : Q 120 [0x28a28a,0x28b0504514515d76,0x3a28228a2820822c,0x408a0c7705811a0c,0x30c85d9042a410a3,0x30205040ac85c30,0xd85cb61402014303,0x9000a04020e07080,0x8301041041805501] := by decide +kernel
-theorem a16 : Q 128 [0x1894926413f120,0x5020aa0828180820,0xa90180bb34060312,0x6444119040a001c,0x8c80e014428a28a2,0x8bc8a2a045145097,0x14580820a063a08a,0xc08f808a28a28a2,0x8a12e2a16208f160] := by decide +kernel
-theorem a17 : Q 136 [0x28028a7b028,0x1500851451401401,0x40a05318a80a1914,0x514515402fc00230,0x2320994810a7828c,0x827c1082142412a0,0xa0424811904f8410,0xa103810410a70702,0xb0310a28a01041c0,0x83a020c511145481] := by decide +kernel
-theorem a18 : Q 144 [0x2c12,0x42e0720501402800,0xc07210489208540,0x853842a097430302,0x40a081494801411f,0x925054a020805506,0xa0804104020a228,0x40114500a0451451,0x451451455101f8b0,0x1740a15e0c008050,0x1415af140a2853d6,0x5001801040215e8,0x5145028aa01b8a80] := by decide +kernel
-theorem a19 : Q 152 [0x4114174020822,0x8501141e6022e408,0x382d04d06c19c85c,0x96041141e4020822,0x852022e408282410,0x23408282c4850521,0x5022c82a8082a2d3,0xa904324af812085,0xc9928a288950d5,0x14a565b44a3aaa4b,0x490b81c8140500a] := by decide +kernel
-theorem a20 : Q 160 [0x68002a0500040,0x1800000000000162,0x85482150c0c0902,0x82052081888408c8,0x2a8282a912410a90,0x428c0c0902820520,0x9031108119050552,0x2410210230414162] := by decide +kernel
-theorem a21 : Q 168 [0x68000,0x5403180281800000,0x5450050000000a,0x8a00a00000000005,0x40ba05048000140a,0x5000000540a0014,0x5005408a00] := by decide +kernel
-theorem a22 : Q 176 [0x6800014000024,0x340000a00040015,0x140000a080,0xd00016010000,0x1a003400a0002200,0xb110003458924006,0x4000000000d00002,0x8200028005140145] := by decide +kernel
-theorem a23 : Q 184 [0x5000a28a28028,0xa081412,0x140b0000000,0xa05000000540140,0x18c00050000,0x63000006ac414,0x5000000140068145] := by decide +kernel
-theorem a24 : Q 192 [0x680000a8005,0x101a00,0xa80240340002a0,0xa000bf040015000,0xa8a000c80282,0x34000580080,0xd001a00500011,0x2dc58881a0068a,0x9200320000000000,0x12dc00a8005028] := by decide +kernel
-theorem a25 : Q 200 [0x34002800064,0x141000002a00002,0xa080a8240028a,0xa0814000000002,0x8200001a000a8c08,0x15000a000090,0xc6000005f8a0,0x5000020001a05005] := by decide +kernel
-theorem a26 : Q 208 [0x6005804000,0x20d00d00280007b0,0xd162200068b0034,0x5490000002000005,0x525001a000a18000,0x18e00b1100034580,0x1a2a35208800f600,0x1010004450400050,0x5d01114190000d00,0x115000282005b8,0x820828a06220c0,0x5220c0602b405d80,0xa912322210000000] := by decide +kernel
-theorem a27 : Q 216 [0xd000,0xa80050400000480,0x2a0014100000,0x900d0000282005a1,0xc913092492490012,0xa800540ba0,0x400800900d000028,0x2000400100000050,0x640a0800800600,0xd000b22204000] := by decide +kernel
-theorem a28 : Q 224 [0x250a81888a814,0x2a06020a40024000,0xa8c08229208209,0xa2822c1410410410,0x450100c800000000,0x240340002a00a00,0xbf1490413411602,0x822800000000504,0x68000141000] := by decide +kernel
-theorem a29 : Q 232 [0x41403400,0x6801400044016220,0x68b00345490002,0xa000000006400000,0x15001201a0000,0x2a0054002a05d000,0xd0000282008,0x900d00002820,0x8240340028001] := by decide +kernel
-theorem a30 : Q 240 [0xa28a2,0x8a2ce45045145174,0x400a80000000000,0x2a05d1240cfd8ddb,0x2db4c00000028a00,0x140a0080002801ae,0x1a0500514067806,0x800002800867a141] := by decide +kernel
-theorem a31 : Q 248 [0xd00002820,0x48068000141,0x1201a000050,0x40001002a0040000,0x35c0003200a082e8,0x5145145e451451,0x4504114114574114,0x144102aa28080000,0x356004b7028a08a,0xa80004af00082800,0x6ac0a04015000000] := by decide +kernel
-theorem a32 : Q 256 [0x6811aa4c15c1,0xb928850437c0001,0xa00015000a080000,0x6800014100400,0x48068000141000,0x45140a050281411,0x40a20b0116028516,0x320301200005001] := by decide +kernel
-theorem a33 : Q 264 [0x340,0xa81740100202a,0x140088028a2800,0x5145e45028a080ab,0xe28a28d0235455f9,0x82a8215653204023,0xa8005040005040] := by decide +kernel
-theorem a34 : Q 272 [0x148a5004a82,0x81020ac02a05250,0x6071311aa4d36db4,0x46a84924ed012492,0x41302354982a85db,0x200d001a00500011,0x5888001a2c00d1,0x5240698055fc0ed1,0x1a0e936c0bb26db6] := by decide +kernel
-theorem a35 : Q 280 [0x5000088028000,0x80cc320348360ae4,0x2e58040044504008,0x8141008828208281,0x80c0410451414814,0x8a04106077c4a248,0x1e5077a1000400e7] := by decide +kernel
-theorem a36 : Q 288 [0x1,0x600087c143fc43c,0x41e6420f10a1ee1f,0xeb4e1ee1ce9b4dcb,0xf86fa83e1901a0c3,0xa36041030a01181] := by decide +kernel
-theorem a37 : Q 296 [0x41140,0xa08a08a08a0ba0c8,0x820000000014101,0x22a045041032141,0x190a22e0a5810411,0xf89229442a04105,0x45ee8841d2452881] := by decide +kernel
-theorem a38 : Q 304 [0x80a814180e462697,0x410940641451451,0x45145127050228a2,0x8a28ae8a28a05145,0x1457450521451451,0x451451451451447c,0x1408a28a28a2ba28,0xa28145162428b010,0x7230105448190514,0x5145145028a2c485] := by decide +kernel
-theorem a39 : Q 312 [0x450,0x409f820508116022,0x8224e08301804dc1,0xa0320a28a28a28b,0xc8a28a28a2ba0a04,0x5145145745160208,0xa28a28b1d1411451,0x4107904505097822,0xc80013f000026e05,0x790050400000202,0xa0000054548,0x8b2039180c520324,0x12f0410414503018,0x882082d2f240602b,0x4041755891891911] := by decide +kernel
-theorem a40 : Q 320 [0x2af10428e005,0x4008002400020a4a,0x5ad0a0a16033480a,0x494900000028e050,0x790150053c504080,0xe460147008524064] := by decide +kernel
-theorem a41 : Q 328 [0x26,0x90182fea2925ac5d,0xd2a38b348a8e2baa,0x8f6b42be924d8b78,0xb3a15f05256b1451,0x4514514515db5820,0xc600000157,0x8a78022b206520,0x402002a08ac8088c,0xc072040222d22324] := by decide +kernel
-theorem a42 : Q 336 [0xcba481501145,0x1451451451451451,0x8f1871410411459c,0x50450463c1041141,0xe4115f0410410461,0xd0afc8a8e2a920bb,0x8b05154b5a4af152] := by decide +kernel
-theorem a43 : Q 344 [0x514,0x5145150a08a28a2f,0x3ca1411451411af0,0x4505022829415404,0x65c5520a33e81060,0xa28a851451451503,0x5885fc514514514,0x51791469c5045145,0xe4514114514519f1,0x45145145dc51467c,0x58ad76b408285dc1] := by decide +kernel
-theorem a44 : Q 352 [0x8140042a,0xe008a0514104114,0x1145041045045045,0x458805405400a80,0x28028145140a0514,0x18c514555f145040,0xa288ac8088cc0410,0x42a01042d2446490,0xa8002000105154,0x74096e0a1557e0a,0x81054828a28a28a2,0x8a28cb8a28a0a045] := by decide +kernel
-theorem a45 : Q 360 [0x4540012df04,0x120925c0177838ea,0x81052500001055,0x7c71d69db3d41d41,0xc6dd36a0e2dea0f0,0x4ea0f034da83c000,0xdf8208b3c1bf010a,0xfa436e0104104500,0x8a0f208a0ba0a041] := by decide +kernel
-theorem a46 : Q 368 [0x90,0x1c8c022501920bfc,0x8240446640703110,0x88b491192411590,0x1901041116922324,0x3af104000,0x8002ae9200,0xeb85004b7000,0x160192dc0039e926,0x701001000482020,0x232042a24146924] := by decide +kernel
-theorem a47 : Q 376 [0x1145041145,0x450458a00002082,0x865d0ef8c0005029,0x49010424bc924460,0x9206502150088015,0x24040208a0021507,0x7600237e08228208,0xa08c783810609203,0x15a042a20dfc80,0xe187922324822064] := by decide +kernel
-theorem a48 : Q 384 [0x114f00003,0x9e00000540020008,0x5400100048000,0x411a743ce165c143,0x3f81041045092e08,0x2082082000000150,0x500500104104500,0x8a0f208a0ba0a041] := by decide +kernel
-theorem a49 : Q 392 [0x5,0x40a0002d00500a00,0x41886bd0f78228,0x8a01408a0e20a0,0x41008a08540a0114,0x11417414082000a8,0x40405400050406,0x403183cca0413f12,0x4540980426,0xe000a80000c80000,0xa810010000000009,0x5e000075c014b00c] := by decide +kernel
-theorem a50 : Q 400 [0x20a066208a9d060f,0xb83011302a58a608,0x25b6110311901d90,0x56082448215242e0,0x72052028482060b9,0x20a008480a85c81,0x160140301062330a,0x90320228008a0140,0x8a0f208a0ba0a041] := by decide +kernel
-theorem a51 : Q 408 [0x10450,0x5d041045501141e6,0x22ec08208055041,0x50a0828c0282082,0x8062301c2052240,0x820154104140c060,0xa0ba0828a0282082,0xc06406492440cd2,0x490104105140c062,0x20820a3240602b40,0x602ec48a51146480,0xc1f7514907fe4c64] := by decide +kernel
-theorem a52 : Q 416 [0x206039210,0x44810a2184141428,0x1008201207428a,0x28828a0a83fe2a00,0x10702083a020c511,0x145c0820820820a0,0x6031104105480c05,0xd9a4a0c06240c451,0x81c8c80e0144851,0x4514514515443ee2,0xc05d029038041c0e] := by decide +kernel
-theorem a53 : Q 424 [0x904080528a10ba,0xc1240a590b850225,0x204214020008400,0x20f88242a104490,0x20151242c8924941,0x4091680020100a08,0x5490b81c81480a12] := by decide +kernel
-theorem a54 : Q 432 [0x1900221,0xf000000b88000645,0xcb902a04102c808a,0x2c66782af356883e,0x6ae0ffc06406280c,0x924185004c041810,0x8072081888408c1,0x415489240a9144a4,0x4944a2442e2a5114,0xe4b140820a48542,0xab106008108500a] := by decide +kernel
-theorem a55 : Q 440 [0x90a2a4,0x2a17615240a14548,0x542ec2a481896c02,0x513b16090ab03118,0xe020aa282214011,0x24140301901001,0x2000190001801b41,0x1991113820466034,0x1190215122d22324] := by decide +kernel
-theorem a56 : Q 448 [0x190028000a8,0x28000162491a850,0x410204020800900,0x2a005430001041,0x170b0514522f1451,0x45145145408a2cd1,0xa0010500832020c] := by decide +kernel
-theorem a57 : Q 456 [0x8942,0x3f930505052c2812,0x25002122371402a4,0x130380640803010,0x2808542410148500,0xa524485912490000,0x1810054281200,0x4100a00000031a80,0xa00005800a92] := by decide +kernel
-theorem a58 : Q 464 [0x2,0x8ae8a28aec00805a,0x7c10b70497c124fd,0xa8202f0466444ae0,0x811980d076408540,0x3093f69223244600,0x6400891c000002,0xe200d80657205e54,0x6404189480c900a,0x803a58018151c540,0x82a4185002afcc04,0x8c280724815269,0x929224928911f8a9,0x445033217140820a] := by decide +kernel
-theorem a59 : Q 472 [0x14514506314002aa,0x38a28a28a28a0002,0x98c5140bc8145000,0xa05145145140a28a,0x82080002400001b,0xb80a2a0282e8,0x22a80114553ce857,0x82fd11bad5133e0b,0x311901c1056082c,0x4a08850044000623,0x50083051418c800,0x90000c8000c06185] := by decide +kernel
-theorem a60 : Q 480 [0x42a82ac41c080450,0x92144900040a0ac8,0x100c436105052267,0x1600000008080000,0x6314010100506400,0x6800142140,0x1208010850500090,0xc00160028b0500,0x1141005040a08263] := by decide +kernel
-theorem a61 : Q 488 [0x485420ab1,0x48108c010210a014,0x90a8582ac5204546,0xa28208a8114540a,0x702282010450650,0x30228c08a20a08ab,0x505588381045045,0x141428a28a2ba28a,0x28b0514514242a10,0x5060041050228050,0x18e02150000,0x2800014100506448,0x5420a0c00828500a] := by decide +kernel
-theorem a62 : Q 496 [0x1202ac6,0x48303a405085145,0x145c45145160a08a,0x28a28a28ae8a28a2,0x8b88a85145145185,0x414092490228a28a,0x28a2a808b8549217,0x397ad0281050a28,0xa28b88a28b88a851,0x451451b617082ec7,0x6c0e47018118500e] := by decide +kernel
-theorem a63 : Q 504 [0x242a160ab,0x1060a28208a81145,0x40ac90a8415620c0,0x10210a0159215082,0xac41810210a01492,0x516040a30a044a04,0x842804008080027,0x7880a00000080802,0x1078a120000013,0xb85000003da8c0e0,0x2c69804de92659] := by decide +kernel
-theorem a64 : Q 512 [0x6490a84156281802,0x4214029215042ac,0x4030449214028502,0x6db0bb0230a01c08,0x9148810929921405,0x140911b820100a48,0x5420ab1060081085,0xa42a15082ac418,0x204214029215082,0xac4180204204500a] := by decide +kernel
-theorem a65 : Q 520 [0x9202a44,0xcdeb7789fd78d00f,0xa67f0b143ec0627f,0xc340302364f7d86d,0xd28a28bd6b491249,0x249240a522c94492,0x4a2c2a88a0720414,0x9240a829b1291692,0x24911fc492217145,0x170a29a28a28a0e0,0x45145c2e15242a10,0x558a06008108500a] := by decide +kernel
-theorem a66 : Q 528 [0x24,0x548a35d2cbe2975,0x26e8a7d49f898a7f,0x120a962982bb2db0,0x640092dc00000,0x2e2000191700cae4,0xaa0041072a3b1ba,0x28f0320862974920,0x80200a124af1c718,0xa5c5004d841811b6,0x76c20a0555ff994,0x7a910294999bc6ff,0x778a1f78f013e67f] := by decide +kernel
-theorem a67 : Q 536 [0x4,0x9103202a49019018,0xa03249019010a490,0x4828020a01054041,0x808a283208850044,0x41402a230504456,0x404466020804692a,0xd244648011402050,0x8a0f2282282e828,0x1060391808520324] := by decide +kernel
-theorem a68 : Q 544 [0x6400115f800064,0x1710000c8b80657,0x2854912962bf5904,0x5085c925c815668,0x7cb2c95eb2249c49,0x23924924ec43f9a3,0xf62b7db6c00c4001,0x2bc0228006228145,0xc40c45940a28a011,0x45145145153478a0,0xf228a28a2832c045,0x145e41c08bc82811,0x5992280a82090abe,0x404116022c84783a,0xf35689de38fc2af1,0x451459202cce08e7,0x83ab04a9d13783ab] := by decide +kernel
-theorem a69 : Q 552 [0x48233116b,0x8204664068232061,0x6f89169223249208,0xc93222d78a480820,0x88b491192487b56b,0x5145092543da9116,0x4925124ae4929113,0xa2cf490000640092,0xdc0000099c40019d,0x80654b78157201a0,0x3400a0002204459,0x345c68068a920,0x2a000225b820000,0xbc8000562bc80a8,0xb859044080011902,0x1582e849f2490004,0x800b1c0180005805] := by decide +kernel
-theorem a70 : Q 560 [0x240000180c3492,0x40419122d177e2c7,0x5aa04744b1451451,0x45145428a094c10c,0x704b9c12dfda824b,0x4144105140c0622,0x6820a324061a0ad0,0x180bb1228191100f,0x6003400a0002201b,0x1164000d170068a9,0x204104169740c062,0x20820a3240602b40,0x417558914a444466,0x404466020c008d09,0x7d69244648006406,0x400994b7000005c4,0x33b00cae50ab9] := by decide +kernel
-theorem a71 : Q 568 [0xc82062210,0x2305055102082010,0x6020a06030505d04,0x1442028a08200019,0x28000a80c8a190,0x645c0322a4a088,0x500440090580180c,0x14506492020c899d,0xd17fe2f75e3409e9,0x67d288159406c522,0x9140544a29019103,0x209228a480004800,0xbdc0003200c00186] := by decide +kernel
-theorem a72 : Q 576 [0x208208281988208a,0x9d060200c01a0014,0x5c0518558188c070,0xb01062485420a0c0,0x828500a00000d00,0x28200082062210,0x2305050a44002403,0x40000a0800648542,0xa0c02820a04500a] := by decide +kernel
-theorem a73 : Q 584 [0x180340000b8,0x4901d2406280c,0x920240340028001d,0x8240c46207210244,0xcf12c0ac0c464d84,0x4924300680300161,0x89062301d8a7f6c2,0xbb446a448256d32] := by decide +kernel
-theorem a74 : Q 592 [0xbfc0,0xb800360b03118,0xe020aa200600d00,0x2e000c00000190,0xa58000140000b801,0x76d92154141c0820,0x8a12145145145145,0x745145160a08a2e5,0x94141151808208a0,0xbbc0000a08002] := by decide +kernel
-theorem a75 : Q 600 [0x9344c,0xc511b318fa8aa8a2,0xcb692a4cae5948d3,0x1f40c5c000320050,0x15010000164a03,0x2b965206187c4298,0x7c9019229133badd,0xe3075e340ae967d6,0x8815854141502118,0x20410811402b20b,0x311081180505522] := by decide +kernel
-theorem a76 : Q 608 [0x2822a2f76,0x68fa9af83ba3b9ab,0xc37850133f041041,0xc0c064a08328269e,0xc06033405505d56,0x6c099bc92c34f801,0x34704cfc00000202,0x15000100002a0baa,0x8028265f20228266,0xe08228265e0a0410,0x418cde64e2b31f79,0x82fb3f993a497317] := by decide +kernel
-theorem a77 : Q 616 [0x1bbad3b6798,0xba6d41e09cdbc104,0x1041c08325041160,0xa082282050099382,0x8a2820e0410522c,0x561de6cfa843a3b9,0xb3a895cc141cf244,0x68a00828a6bf2028,0x1041808a28324896,0xbc500414d5e40522,0x820c045060a2a45,0xeecd3f507f357477] := by decide +kernel
-theorem a78 : Q 624 [0x91bba50180c49736,0xf110a0dfe6c28410,0xa020600761403800,0x50001501000016,0x4a032b965206ee10] := by decide +kernel
-theorem a79 : Q 632 [0xa28a28a28a2c,0x14514500190dfd6c,0x28c20a3400838500,0xedeb1dfc30200906,0x1a0a345010410503,0x1889a082a40602e,0xcc53f0188b312064,0x4402083010541410,0x51805140310a0001,0x582c008305141808] := by decide +kernel
-theorem a80 : Q 640 [0x1453a71,0x4514514514504515,0x208b05163a28228,0x273e08228a72e73e,0x8b81161cbad3aef,0xabfa83a8399fc13a,0x6d369b3875071451,0x4514516404514514,0x114514e3c1145145,0x828a28a29c78b811,0x45145045150208b2,0x6045041c2c141387] := by decide +kernel
-theorem a81 : Q 648 [0x2c163bd65ce7,0xdcbcefcebdadcefc,0x10703ae61004104e,0xdd5ccebee6013973,0xaf000208a00208a0,0x8a28208b02a28208,0x2280411402283c8a,0x8a0ba0a04100ec7,0x3e0e104c0ec09d3e] := by decide +kernel
-theorem a82 : Q 656 [0x1019,0x18a40648b617082,0xe06020e1403879c5,0x145145145145160a,0x8a28a28a28a28a0,0x822a041160228000,0x4042a000050000,0x28200a0c990c4e3b,0xf17629fc0e3c7c80,0x22e0413c70450082,0x8a1406322c04114,0x1c81041070b053b7] := by decide +kernel
-theorem a83 : Q 664 [0xd0e00208,0x28f9d2d0ee2a07ae,0x214021580a408a0,0xa3df428020a75f20,0xa0830514100900f5,0xc0000a80400a0024,0x150079e05405,0x5400,0x28000008a08208a0,0xa045808a0f281041] := by decide +kernel
-theorem a84 : Q 672 [0x143000150050,0x2c01915729442,0x9fb830a6b2e21e7d,0xee5e7fed6e7fe160,0x7232207002a40001,0x90024b7000000b88,0x645c032b902a0,0x61fba429f7821fe7,0xde280040a2042141] := by decide +kernel
-theorem a85 : Q 680 [0x225854,0x82821580828114,0x1422e2440c14efc1,0x88c47fe05160a2a1,0x4142c02831fe0a0b,0x8322e0853e3d7065,0x1c51450450411450,0x4a6086b8281e0eb0,0xf3c1258208381808,0x3840418a222c1450,0x640628916b77901d,0x3cd04fa727041041,0x950301889a082a40,0x602ecd018c831206,0x444000000002a928] := by decide +kernel
-theorem a86 : Q 688 [0x804100903a145,0x14414150a9c54048,0x80080c800500005,0x60502080410a0a08,0x208208230b053e70,0x41030a853df00054,0x41700000802c05d] := by decide +kernel
-theorem a87 : Q 696 [0x1040c442046,0xa0aa459242a1055,0x8830040842805641,0x2062210230505522,0x5400202105c00,0x2801900c6283c802,0x832208102ac54490,0x14290488590140f8,0x2820844150104022,0x8a0c000641000001,0x22007451414402,0x1060208428a1d14,0xa2a855e28e45145] := by decide +kernel
-theorem a88 : Q 704 [0x28a28a28a28,0xb05045145c450012,0x2802c0509f,0xa0450028500a154,0x1411518082811740,0x96490b81083f1028,0x2282b058180e084,0x162160a051450051,0x60a2814502c48542,0xab106008108500a] := by decide +kernel
-theorem a89 : Q 712 [0x40041c320,0x348360ae42e4b0a2,0x8a86e28a28a28a08,0x20a041160228002a,0x28a28a0502,0x8140a0814020a178,0x1410011402802080,0x4000000002820248,0x5410a0180148500a] := by decide +kernel
-theorem a90 : Q 720 [0x242a1,0x5060041428050a2,0x8a28a28a2c141145,0x145160a28a28a28a,0x28a0822828104580,0x8a0c945001040201,0x1506450410450410,0x4580822022a0082b,0x614608503400ec28,0x76f58f780150050,0x6802814514514,0x5e45428228a28a2c] := by decide +kernel
-theorem a91 : Q 728 [0x2021500002800,0x545055005064485,0x420a818020410850,0xa00054002021500,0x28000541755005,0x64490a841562818,0x204214028000321,0x9014300015005000,0x2c0195cb296490a,0x8415628180204214,0x28104106540c062,0x2682082a40602ecd,0x188b3120644720b,0x311081180505522] := by decide +kernel
+def R:=p0 B p10u2d4 p10u2d5 135 8
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p10u2d4 i n:=f7 Cp10u2d5.safe ok
+theorem a0:Q 0 [0x8202182088,0x90012008184,0x5228a25044228021,0xac82000000000,0x4102402020000924,0x4a08200a15841120,0xa008482000210000,0x4000082112102504,0x12402b2408010ac,0xc7e000480010000,0x120007041050205,0x50ac10414802816,0x8020004801000ac0,0x1000000010042200,0x820480400,0x1040940820004,0x8000090240000000]:=by decide +kernel
+theorem a1:Q 16 [0x2412000000000082,0x2400000504104,0x4849004020100008,0x92080000048,0x4100000090,0x8005640100000,0x10042200000,0x4104010000f00,0x82008000010,0x4802001030000280,0x38028000011001,0x900200a0820,0x4a09240804560100,0x640000248120021d,0x1209108a0824110,0x800600000000204,0x9042001409040201]:=by decide +kernel
+theorem a2:Q 32 [0x4800000,0x7b092451a5800000,0x10402040200010,0x4812810400,0x4801001248941040,0x147300ab5844a080,0x2820002002400000,0x1000104224208128,0x24a050290000170,0xad60004a44105022,0x5fa2814730423e30,0x4104104140814105,0x5ac1573d10410520,0xa05a5e304024000,0x10412008000000,0x4120080000000,0x240900801000020,0x844841025004900a,0x520000856012000,0x4a08128104004800,0x2001080000000]:=by decide +kernel
+theorem a3:Q 48 [0x12188490490,0x29149248448140b4,0x100908000140b08,0x20802d0448040201,0x3980000002c00016,0xa0010503e301044,0x1250440009c00000,0x104094010001f,0x2009c200,0x803e080000004102,0x5004000000001008,0x2401000000000082,0x4010000000024094,0x1209020024000,0x92080001200000,0x4400002400100,0x1208140820000001,0x240940104204a012]:=by decide +kernel
+theorem a4:Q 64 [0x28208204a44a4080,0x49008ac000200900,0x2410022d80404f0,0x8200010b68,0x40002080001041,0x28204a00cc700a05,0x2000242158048001,0x2000002023801000,0x1042242080248,0x502810000856012,0x48208531c2081,0x2802814800090ae7,0x8048001212048041,0x41200485602000b,0x818fd000100fc000,0x370090100802080,0x4800038208,0x410401ba00a81a40,0x8052604c7000000b,0xc800bd2492048201,0x208020a4800802,0x4bf00909244a,0x5040142b08900a4,0x7341028020a15820,0x8208ac1451408ad0,0x28144142b05022b4,0xedcf48828a49256b]:=by decide +kernel
+theorem a5:Q 80 [0x1,0x24012b409480200,0xae0120001000040,0x204a008000000002,0x812802000020000,0x1008120100200008,0x2013d00400000000,0xa08208248620804,0x200010000002090,0x1041008e8020,0x8204a008,0x100812802,0x8204a00,0x8000000002090040,0x100000140002,0x4000100a040a0828,0x560807e810500812,0x100000049244841,0x40142b089401052]:=by decide +kernel
+theorem a6:Q 96 [0x282217d104140e,0x20a2910fe0020b05,0x10e014510443a40,0x49029038828a041,0x25221dc004905041,0x4410404100fe83a,0x4e000de000000,0xfe0a008770820,0x90040007c00ce000,0x201bc0051019,0xc000000228628208,0x1291402f844222b0,0x138188d80000242,0xf804105041040948,0xa00804022b000f80,0x3600000905041041,0x2401008ac0200d80,0x10020824010,0x200000000090000,0x5000002c14100000]:=by decide +kernel
+theorem a7:Q 112 [0x208410410,0x4856281582010000,0x3d848028020,0x410480200,0x20e80000,0x48045008849229,0x109108841209248a,0x4924822010000280,0x1041100803000,0x290090052008,0x12000020824822,0x120000000008124,0x200a048211041041]:=by decide +kernel
+theorem a8:Q 128 [0x1241268000,0x490280498,0x14000000bc3a1,0x101101258a405380,0x40427d1082041492,0x25240a0010109f08,0x200a002205380000,0x8000220000004,0x808000200820013e,0x144841049204,0x201158000400001,0x2080920504812002,0x29205040814105,0x41025c14082082,0x8102820820478208,0x10004b800011e00]:=by decide +kernel
+theorem a9:Q 144 [0x1040541,0x1008000028000002,0x4014802001880000,0x1040541100800000,0x10480200000000,0x800084000000000,0x2081000c4000048,0x10410420994505,0x292000820,0x800001200041004,0x90002401000,0x400010480a740102,0x5c00000000000004,0x811e00000000409,0x120400002400004,0x8000001000000fc0,0x18802bc04810001d,0x3000006202482401,0x2bc000000037012]:=by decide +kernel
+theorem a10:Q 160 [0x1040,0xac904c0c06000002,0x90000c000104130,0xc0001008200000,0x1880a0201000002,0xa4130300000100,0x420000000cb2ea00,0xac10180000000010,0x4100000000104120,0x800000000001040,0x9401000240000000,0x820900400000000,0x40204a00800000,0x2090040000000]:=by decide +kernel
+theorem a11:Q 176 [0x41354b0000020,0x1240000001409100,0x401482600002,0x8400c000020826,0x6000012052040c0,0xb1800228a213,0x4422882885826114,0x1304278048041340,0x80ac01000000052,0x7020140a0084134,0x8808149243241048,0x1092056086410402,0x691201089080c000,0x24320082920802b,0x2080000002080000]:=by decide +kernel
+theorem a12:Q 192 [0x20502083,0x8140065223004009,0x820829038100a050,0x48808260d6c18804,0xc000000200a08000,0x2056400c00401,0x4130300000128084,0x1303000002fc008a,0x2884d14414505826,0x9100a098213c8209,0xb2304020980820c8,0x4c04d04c04004000,0x140564084c0c0000,0xbf00a40e0402814,0x1106b612288c1108,0x14924324104c8213,0x920560864104130,0x9a448045b8448400,0x18001219040820a2,0x924884d109822c68,0xa213ad82110cd2c1]:=by decide +kernel
+theorem a13:Q 208 [0x100564101800,0x420282000c0,0x1080ac82000,0x20684229248108,0xa08003000018800,0x84056410000000,0x29028028140109d4,0x4124040820a49005,0x486410089408492,0x4900824e8492190c,0x8209965029300e08,0x9080c00180000000,0x75000200000b00ac,0x1040d41d408c7008,0x448406000c060012,0x4145149a05028140,0xa04940a65228115a,0x44a4902903810134,0x8a242450082608b7,0x410410890812820,0x48201408000ac200,0x240250040408292]:=by decide +kernel
+theorem a14:Q 224 [0x653a9,0x2b04320820ca448,0x422420300060000,0x1158040001219049,0x24804300202b2741,0x60060000310000,0x8005641000000008,0x80ac9d040000002,0x80ac010000204102,0x5040000000210140,0x30002801590400,0x102817490420,0x5d04104260a0202b,0x400c00000bf5015,0x8020000200a08000,0x200ac82000000]:=by decide +kernel
+theorem a15:Q 240 [0x4015,0x9040000001010159,0x40000001080ac82,0x10c104082,0x1435c0006000188,0x868802080001,0x880090056c208105,0x10001630040c0005,0x6c248a49a4400000,0x2c6022e828839148,0xa21104268a74148a,0x25045044028ba9dc,0xba0a2e848328009,0x8431098280cf0300,0x451751443a8,0x821101308828a2e8,0x288451051435c2c1,0x30ea208286782ee0,0x14000984d119e00]:=by decide +kernel
+theorem a16:Q 256 [0x40159040,0x31000010c91000,0x18001222a2010730,0x51040459f1828828,0x20564bc680c00000,0x40048a081c080400,0x9a44000a28205609,0x180000080037c20,0xac8203000000008,0x56410000000080,0x80ac9d0400000000,0x8208000000200a08,0x2808040000]:=by decide +kernel
+theorem a17:Q 272 [0x802000001800,0x8005040208141200,0xc00002050051203,0xa88c000410410514,0x8a41109075d4524b,0x245203bc14820864,0x3bc3a004c04c2639,0xd25920502b240260,0xa43041049201080a,0xc0100000005640c9,0x5248a205600a03,0xac10c82083,0x291201089000c001,0x80001410041f1840,0x2b2080006200000]:=by decide +kernel
+theorem a18:Q 288 [0x1240821001281a4,0x208028200000048,0xba91742280000001,0x17490441443c10b2,0x4024882945280510,0x7489492480753243,0xd21fe43c83a0083a,0x7b8ffa18f71cf6,0xdbd7c6fd0c208141,0x400450012280]:=by decide +kernel
+theorem a19:Q 304 [0x12409fa4920104,0x893849204dd24824,0x90090c8009128040,0x828a22b40a050281,0x40a24140a7523882,0x8a44bd2482209f80,0x26e00c00008210,0x41041100a0402000,0x120120028128149,0x209225e082112104,0x941198e01408040,0xa480480480480,0x8800004801204a13,0x1c1492412002053a,0x893a492052103040,0x51a5808549041d0,0x920814ea23e92481,0x5081828028d2e96,0x9249028129028148,0x249028240814b412]:=by decide +kernel
+theorem a20:Q 320 [0x2000517f49249d2,0xeea3782080418de8,0x98deca2be92b4b79,0x67457c149328bb19,0xd360804225944240,0x145103000000ab80,0x53c04b200e401090,0x2180408c100000,0x900000000000,0xab80014748641049,0x2490480483299090,0x48000a4924804400,0xa38030048053c00,0x1204a051d2492412]:=by decide +kernel
+theorem a21:Q 336 [0x82eba8140a0502,0x85c5028140a35e8d,0x2d249248100132e9,0x24e99f40105d4920,0x14ea49245fd3a81,0xbae9cd1a7a5a20,0xbae9cc148baebae9,0x9f75140a2ef19c13,0x3ee84cb29228bb82,0x65d24104ea29d093,0xa03ae98f30ee8202,0x259e968ba898f042,0x513982be8a48a26,0x1d15f4237a290209,0x774414080ea9fe92]:=by decide +kernel
+theorem a22:Q 352 [0x7401880074c0092,0x7547f7412ee09c74,0x9048049275d4978c,0xe3d0eefd0e866ded,0xa196fa1df7a1a6ed,0xa1828ba09bf44167,0x4df84d22be81b74,0x8a492010a1225009,0x248a431410082412,0x4920100400904b00,0x7008160108048105,0x2134991584578c1,0x480486010230400c,0x900048641,0x2092492052410e98,0x2078c249049d4e82,0x8100a32f4b40a48a]:=by decide +kernel
+theorem a23:Q 368 [0x4004080,0x9275240197477,0xd040141040828140,0xc7f04140a2414810,0xe40ac4240008045,0x145148a28a22b469,0x44144dfa2020ea26,0x3d10110410502810,0x5da5020928137e08,0x2018740a24004140,0xa008281486412092,0x4917f40a01023008,0x180000001200050,0xc000010000000480,0x10000001d7000010,0x408000000055c000,0x821040eba0804fa6,0x81008400e9800e78,0x29b804008249208,0x200a000180000000]:=by decide +kernel
+theorem a24:Q 384 [0x10a4,0x588410493a92,0xd7a3de10010000,0x188002490c524004,0x8940245108161041,0x44161d051080c01,0xec6348009f80000e,0x8000c4000004dc10,0x8608004644000600,0x1402211093,0x75c002b00049,0x14404c000a780003,0x9e1209005a090492,0x490c824124924ea4,0xd3a3ceed28a33e1,0x14522918fe8848a2,0x8a4082100b108201,0x2400400028009000]:=by decide +kernel
+theorem a25:Q 400 [0x20,0x80a1100800014000,0x10248210050241,0x8820820a4090080,0x49225041040,0x156b089412490400,0x400000000000410,0x8908204a00920140,0xa040000b58048009,0x2400083ee00001ff,0x90010502050415,0x6b041f7408290050,0x2d00400000024102,0x5020800120000008,0x2080200000000080,0x4080000000820400,0x48120000001,0x10000028009000]:=by decide +kernel
+theorem a26:Q 416 [0x9042e00000000010,0x400000000000800,0x83c0002080000,0x4000000000924,0x800000000208200,0x8000000002080200,0x20102000000,0x1048021038000000,0xff800000220000,0x4800000a082081,0x2924080403030002,0xc000000925240900,0x101249000200000f,0xb800f60207091088]:=by decide +kernel
+theorem a27:Q 432 [0x24,0x1240000001209200,0x410000000a00,0x4000102402000000,0x9208208028201049,0x201081d09805b000,0x40b60244e8,0x20b69640002b600,0x2400082102da0,0x821f41d40a051ed0,0x16c00730024814,0x92405455c58c20f0,0x283fe10008000000,0x4120800000000004,0x1025004000000000,0x2090080000000010,0xba080a1003100000,0x2080231000000000]:=by decide +kernel
+theorem a28:Q 448 [0x82,0x8fd020000001204,0x100000008dc00102,0x28229ba208281088,0x208a082082124080,0x1204000000,0x907504c0000002,0x800000014104160,0x83a9004020000000,0xa08641041309a,0x4480402000000064,0x8041049240011d01,0x3000000013a80450,0x7421117a093a0000,0x10410040412410]:=by decide +kernel
+theorem a29:Q 464 [0x3a082082cd299,0x4ca8de014824e8ac,0xb20f60a09a39b201,0x64564109a4914884,0xc00000821016404c,0x260000000001020a,0xb5820a4924055481,0x7e11b81426708040,0x9408200048000012,0x4104100500512020,0x92010a1080261300,0xb60000000000ab5a,0x451cd2480a88b709,0x7c24f02802e102d8,0x92ba0082da59000,0xad8012780002400,0x280410816d04123a,0x41300a051ed00000,0x5b07300e60208104,0x2052401680,0x2946f4920920904d,0x78c0000000000010,0x480080000000011f,0xa080a902003d8000]:=by decide +kernel
+theorem a30:Q 480 [0x410046200,0x1800000000020802,0x31000c0000000000,0x8201100b000000,0x2310000,0x148104a04029,0x2040202080200000,0x8a0820816100,0x5a2ea08840000000,0x2080200000000,0x4002310000000120,0x4000000009208100,0x4ce000504104,0x1228a40115840000,0x4802c84d04c0,0x24820420824,0x200409809800000,0x2000200000005]:=by decide +kernel
+theorem a31:Q 496 [0x20802310,0x8200,0x8c40000000000082,0x8c400000000020,0x8020000000,0x2000004ee000,0x49004000000041,0xe00008210413ba08,0x2814b900d370000,0x501378005e40081,0x1800053700000204,0x1071080290041052,0x411410811814902,0x8021004000000000,0x1080290042012040,0x3100000148118a0,0x4605240a00801041,0xd188000c00000000]:=by decide +kernel
+theorem a32:Q 512 [0x81,0x40a480aa909fc0a0,0xf81420a1c04e84f,0xe00000000b6e01b7,0x104011880800000,0x40201201000000,0x12028040000002,0x86480080000011f,0x800042e1000ac820,0x1040118,0x8000000000000481,0x8c400000000000,0x82008c4000000000,0x20e8000000000010,0x400000000004100,0x11b8000002080,0x2310000000000020,0x8023100000000001,0x401188000000000]:=by decide +kernel
+theorem a33:Q 528 [0x20010000,0x8004000000200104,0x2492402402412,0x4804920814100500,0x8244a410c0204600,0x800000b000048012,0x49048042a0912824,0x9025249209205229,0x202aa429702853e0,0x54829f10140b4010,0x900000104205b41,0xe9a0c805028f680,0xb60005b0730024,0x9011bee3a51e9049,0x20a5d24814924925,0x3fce3a0a5d20e800,0x200a07c,0x74b51e9028149202,0x9bfa428702804e05]:=by decide +kernel
+theorem a34:Q 544 [0x8,0x40b612d740105b09,0x6400016f80000012,0x418816e0096b8,0x4020424000012008,0xa4d3a8140a06451,0x26a014b722895e44,0x913a59e920410816,0xd043a68320140ac7,0xb0002d80016c73f0,0x1cc158219041065,0x2240208b82030180,0xc0008a2056820874,0xd044320a209cd000,0x56c127302b600010,0x48105200015b0004,0x9e00000103a16384,0xc000000000825b08,0x20afd074025b40a3,0xda0002d80016c1cc,0x94002bf0020102,0x3980072c208,0x4ff0148224792401,0xf897e02b7000013,0x40f68213fd041309,0x8099ed10984d9ec0,0x3d80580000010420,0x84bf40e6826d0281,0x680201cc000e6000,0x5b00000800001578,0x9229202a3ae2c61,0x3b8142af48149202,0xa39e2c615384de05]:=by decide +kernel
+theorem a35:Q 560 [0x20812802000000,0x1245240208200a15,0x8448282052050432,0x8265948900e00e0,0xc0018001204208,0x200a080482492092,0x492480a97f85ee05,0x13c0a8000008640,0x400000000042010,0x420000800e80207,0x42f70980016c0010,0xe8503a026000,0x12492490152ef,0xb1c0a023815d492,0x492480a88c70b9c2,0xdf02814104908908,0x204e00920140ac80,0x215804800120a4,0x9843208265948900,0xe049c10180030000,0x208531c208128024,0x805029000215f201,0x20004a05b01020b6,0x810000025f000009,0x2082da05b4102,0xdf4c3a0140a3da00,0x2d80016c1cc0073]:=by decide +kernel
+theorem a36:Q 576 [0x20,0x159040000001021,0x4902924820a02b0,0x7400000100812002,0x4ce00080409,0x80000004015802,0x42220921101,0x4f80000005829200,0x828820a040a0,0x820a15820828400a,0xc010000004020480,0x4000000208020000,0x4002b2080000,0x20812802000000,0x8405641000000,0x10401000000000]:=by decide +kernel
+theorem a37:Q 592 [0x2821904320c7d,0x2240201000001606,0x1b0198f8758b8282,0x1904107522402010,0x16061b00030f,0x4030f48105249202,0xaa43070280ae0500,0x2408008030000,0x100812902,0x83a97fa,0x800000004020480,0x4000000200159040,0x1d410410405,0x6eba83a1d0000000,0x200100000000,0x829d04104128100a,0x4010400002060000,0x10752ef410000000]:=by decide +kernel
+theorem a38:Q 608 [0x6ef,0xf3a1b17b6877ddb7,0xa29145040815200b,0x28a28248a2c9d101,0xd441011050b48ef6,0xce288715b3a0940c,0x21ce082964ea0424,0xd7c1042010281010,0x2082a069d4084d5c,0x1042c02208208053,0xa85a5a78a1fdab8a,0x9142d2d1c56be1dc,0x56aff309a019fa28,0x208200b40168b4f4,0x11080001631c4001,0x9b800b0d3c175168,0xe19fa2820820802d,0x1750442000058c71,0x65e00419b8451,0xcbc000002b27a58,0xf8a17c564ea3fb17]:=by decide +kernel
+theorem a39:Q 624 [0x2,0x4824104124900dfd,0x90401000000000,0xc4ef8413a8240000,0x50410409c8a,0x805022b014f803,0x600000940a20a080,0x502410010410420,0x8028560241240020,0x8293774820847f6d,0xe800437f40241004,0x282082,0xea0456010080000,0xb030d8075bbba1d]:=by decide +kernel
+theorem a40:Q 640 [0x75216973,0xe2bbf75e2bbf4884,0x426dd4800edd40dd,0x7c0dd4e5dd7a7500,0x8001000000120008,0x80005000240002,0x1cfa200000003a7,0x83a709049d00000,0x14009cfa45d4,0xe5dcfa28074397f9,0xf0fc9f43a1b3fbef,0x6db6b87a1a041082,0x824904838f093a9,0x241071f040817400,0x221d00387]:=by decide +kernel
+theorem a41:Q 656 [0x136ea0007ce90,0x81a41eba40201305,0x8092413df49d4410,0x9d7820a08820a004,0x743d701300000000,0x3a047400980000f3,0xc000248249249248,0x2d041240a410001,0xc000000080,0x201040100000,0xf3a4920904104,0x9081274000000045,0x41041005a2ea088,0x400000000002103b,0xf74053e0078e0000,0x20f1c2411008000c,0x443a03b7]:=by decide +kernel
+theorem a42:Q 672 [0x1241,0x2090402780490088,0xba04148a45df8049,0x53ff01105249249,0x202a305c0a05387a,0xe05450492480a08d,0x7103c0a1e7815100,0x888008000048010,0x40829202aa440702,0x813e0505040b0820,0x4e490201408ac000,0x6400001200743a80,0xb00a08206a7,0x5d408ac020100000,0xc060100fdc142d2,0x43df78affc57fe90,0x4090002026024082,0x102da0874d064028,0x147b40005b0002d8,0x3980007ee927de87,0xfbef400282412480]:=by decide +kernel
+theorem a43:Q 688 [0x208128,0x200000000002080,0x2310000000000100,0x8128020000000228,0x840b08209d82e814,0x4140600f60620000,0x2046000000002,0x20840f00803000,0x430411000,0x12008180090100,0x12040020600002af,0x50020900420700,0x153800020a2,0x8a45144a08845005,0x1411490492492482,0x203a03e7088203a0,0x3df75d4e82dd460b,0xa043a134404c0231]:=by decide +kernel
+theorem a44:Q 704 [0x401080000000,0x413a8240000b0000,0x2121ba412740000,0x49005a0824024,0x208200000090bd2,0x8a45000000041d4,0x1000000001040100,0x290408052,0x82320840eba880,0x109c2008000,0x80040c000000,0x80012040107c0000,0x4020080000000,0x1004220000000000,0x2080231000000000]:=by decide +kernel
+theorem a45:Q 720 [0x8a082082,0xb45d4110800016,0x620000008200800,0x8a081610,0x41005a2ea0884000,0xb18e20000001040,0x1188000000000050,0x432c10353aea0456,0x10080000061b000,0x90201188000000,0x5040b08204e4,0x92040281158000d8,0x24040204a408,0x4100400,0x48048208201,0x24844824e8000000,0x5a0000000062,0x8208000000008,0x482008000000000,0xc4f7840160000018,0x92010150410092]:=by decide +kernel
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p10u2d4 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (A (A (A (A (A (A (s a0) (s a1)) (A (s a2) (A (s a3) (s a4)))) (A (A (s a5) (A (s a6) (s a7))) (A (s a8) (A (s a9) (s a10))))) (A (A (A (s a11) (A (s a12) (s a13))) (A (s a14) (A (s a15) (s a16)))) (A (A (s a17) (A (s a18) (s a19))) (A (s a20) (A (s a21) (s a22)))))) (A (A (A (A (s a23) (s a24)) (A (s a25) (A (s a26) (s a27)))) (A (A (s a28) (A (s a29) (s a30))) (A (s a31) (A (s a32) (s a33))))) (A (A (A (s a34) (A (s a35) (s a36))) (A (s a37) (A (s a38) (s a39)))) (A (A (s a40) (A (s a41) (s a42))) (A (s a43) (A (s a44) (s a45))))))) (A (A (A (A (A (s a46) (s a47)) (A (s a48) (A (s a49) (s a50)))) (A (A (s a51) (A (s a52) (s a53))) (A (s a54) (A (s a55) (s a56))))) (A (A (A (s a57) (A (s a58) (s a59))) (A (s a60) (A (s a61) (s a62)))) (A (A (s a63) (A (s a64) (s a65))) (A (s a66) (A (s a67) (s a68)))))) (A (A (A (A (s a69) (s a70)) (A (s a71) (A (s a72) (s a73)))) (A (A (s a74) (A (s a75) (s a76))) (A (s a77) (A (s a78) (s a79))))) (A (A (A (s a80) (A (s a81) (s a82))) (A (s a83) (A (s a84) (s a85)))) (A (A (s a86) (A (s a87) (s a88))) (A (s a89) (A (s a90) (s a91))))))))
+theorem safe:∀ i t,p10u2d4 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (A (A (A (A (A (s a0) (s a1)) (A (s a2) (A (s a3) (s a4)))) (A (A (s a5) (A (s a6) (s a7))) (A (s a8) (A (s a9) (s a10))))) (A (A (A (s a11) (A (s a12) (s a13))) (A (s a14) (A (s a15) (s a16)))) (A (A (s a17) (A (s a18) (s a19))) (A (s a20) (A (s a21) (s a22)))))) (A (A (A (A (s a23) (s a24)) (A (s a25) (A (s a26) (s a27)))) (A (A (s a28) (A (s a29) (s a30))) (A (s a31) (A (s a32) (s a33))))) (A (A (A (s a34) (A (s a35) (s a36))) (A (s a37) (A (s a38) (s a39)))) (A (A (s a40) (A (s a41) (s a42))) (A (s a43) (A (s a44) (s a45)))))))
 end Cp10u2d4
 namespace Cp10u2d3
-def R := chunk B p10u2d3 p10u2d4 736 10
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p10u2d3 i n := chunkSafe Cp10u2d4.safe ok
-theorem a0 : Q 0 [0x410417,0x4105124194830104,0x10e0820a2481fe03,0xcc061202f92a3110,0x61325f4260c34124,0x1848a28a28a2f22e,0x22f394208a28a2e2,0x28b88bc8228228a2,0x809c100f8bc82482,0x2832ca0af41945b7,0x6e79a79c7935109c,0xbc81dc0df8f26f32,0xf38819cda65a65f4,0x272e269ba659446a,0xd96509c4922819d6,0xd2ad908f646edb6c,0x7489d93b9602fa,0xcb2c057027811d60,0x1fac806f962405f8,0x92404e89271b2e47,0x6371bb003c1c0e9b,0x6052260201f48917,0x6171d22d802f32da,0x4170b16d85509249,0x45a50ab1c0e9749,0x7600783a5d050410,0x749268a288a9264a,0x2362889514a55b16,0x5800fa234d2da34d] := by decide +kernel
-theorem a1 : Q 8 [0x249345145,0x1193251446c44a8b,0x18a22b69a4a8d347,0x68d362170b92d854,0x4e0639208b4ac0e5,0xb02fc1d2e92ac082,0xe90d93450c75466,0x4c91b11b1d5112a5,0x29194a8b017f4b25,0x59231d75229228dc,0xa6345c2a581057e1,0x49531a482281dd6c,0x3f074bb2d290523,0xa4ab405b82083941,0x50b1246a59662c75,0x2492140fe08a06f8,0x8140820a924d1474,0xd2da362926057a46,0xc75440975293414e,0xb18a2c09fd1648c7,0x5229915d15d14514,0x5145808228aebb2b,0x15d15dc4b62bb1d3,0x45145163a28228a2,0x820f208a0a01b822,0xc84cc2922c48904b,0x922a249017824823,0xc988928d25224126,0x9249241249041049] := by decide +kernel
-theorem a2 : Q 16 [0x34982162,0xd82d0924124a0add,0x8f60e96056ecb604,0x5076141d36172429,0x291228b76c20281e,0x763dccb606f82082,0x820bb8192830104,0x106507280f301041,0x46130180c9658883,0x25d36176511a2e59,0xa4e270bce40e079,0xd8f792db36f6924d,0x11b15514764c91b1,0x5511b1129994a8a2,0x2adc7b5b49523ca4,0x51a0820820ca0b39,0x43019283c8208328,0x2cc0603250790650,0x41af0980c06783cc,0xb57b2d065db1a0e3,0x25071d32ca2356cb,0x284920835d12b6b5,0x6db646ed91bb0381,0xd36c0a44c0419e91,0x234c2dd24db005d6] := by decide +kernel
-theorem a3 : Q 24 [0x2493,0x4514524c9451444a,0x8a28b2c6e891e51a,0x6c580b92c322703f,0xc1286c15bb1ed6c0,0xf7da4a08a0e924f7,0x4354e5431d93246c,0x55446c44a6652683,0xbd451156e3dada4a,0x9946ae63aaa45653,0x1b80a96069636254,0xc68250d8f7b60add,0x295a039d69282283,0x94405892342b525b,0x5892085ae0481141,0x44cc4816244dac12,0x11a4927b44924c45,0x2049cc9249049248,0x2282482083482a82,0xca4830180834b05,0x504126d70180cb49,0x3dc97984cf4180c2,0x49064d32511ab65a,0x12492b697231edb6] := by decide +kernel
-theorem a4 : Q 32 [0x244ec7b4ae596,0x8facb2af2611756,0xe55acb27de5496de,0x249249599c7bc6e3,0xb043f1b8dd802f86,0x981d824b020944c4,0x36ca6419d8f63606,0xfcd2e46cd2ec2833,0x6174505509c10740,0x8396525d36041041,0xa41a417703010410,0x6507280f30104146,0x130196032505d888,0x325c6cd24b81c2cc,0xac2e050248a8917,0x638196497407038e,0x98117619688d1b24,0x9c48c85db655a5b,0x6c017924d14751b1,0xd524c91b11b1d511,0x2a5291c427115160,0xbe964ab245148a3,0x74cb288d5b2ca124,0x924ac8dd8f791bb6,0xc8e7b6c8ddb6c007] := by decide +kernel
-theorem a5 : Q 40 [0x1231208,0x24a081baf9379f40,0x8b4924f6092426e0,0x9c2824d24924ec48,0x208249386596c82d,0xe32c9404924e270b,0x763de16e42ac6ed9,0x6376996511ab2591,0x389256c6a0769723,0x9ed91bb6c913b257,0x2cb059d6582be157,0xa7acab59051f209,0xfe2426e4924924ac,0xabb477b1acec6e38,0xdc6ec00f249074d8,0x5c90a4ebdfa448bb,0x602e045d8f716c48,0xba6376c0a44c2512,0x36985a2822ec11f9,0x96d2558dc2e07617,0x290a4c489c12f17,0x4c2ed824f32d85c0,0xc185581429311228,0xb74c2d176c10f981] := by decide +kernel
-theorem a6 : Q 48 [0x12602e162,0xd861613837e09056,0xd8d0add836eb03a5,0xd25181c30389d212,0x2c5b05a1248272cd,0x56ec1af074b06c1,0xa780ec360cf8a01d,0xa42445b2c2c24924,0x1242b703a5d25d82,0xcf01072340a01da6,0x370c2ac0865c4c2e,0xbf9331a09050d8f,0x60e970d29070291c,0x303b4986b7425b6b,0x219750589b4d827,0x63c2b763de8360c,0x3c070d96628c8141,0x7641e641040e88,0x2179f179f16042a0,0x9051c55ca1451451,0x4514517114574517,0x1145c08a28ab3145,0x142fe28a05145514,0x413f145889048b16,0x4d8bcf922938d049,0x2137c082485dc9d8,0x1381241209209049] := by decide +kernel
-theorem a7 : Q 56 [0x124822503844e1,0x5ab087d60500dd03,0x842e1204101e70a0,0xa9051e440883c104,0x10415203010414fb,0x59c7d9b8d7060203,0x70414fb59881c18f,0xbad830193badc060,0x294813ff9e24f795,0x2707fc9c4e243ef9,0x37935587bf5a4ec9,0x92db4d921e725375,0xb25b6c8ec93d92ab,0x81924921cf249249,0x2426e49249202f24,0x91b121df26234139,0x121d78092439e492,0x49248649c19c4b6d,0xa4ec4b6d2271383,0x8e4ac48252062209,0x4654924f7892502,0x49241305264270cb,0x4468d92049389d95,0x42ec6ed95696db60,0xbe19688d1b2809c,0x48c85d92db659c92,0x688d8aa88d8ec992,0x362aa23622894cca,0x5448c455b956b63a,0x592a651a91e5228d] := by decide +kernel
-theorem a8 : Q 64 [0x2489157a58,0x54e12b92cdb59040,0xa062210230505522,0xd8914fc5a2356cb2,0x849289256db6c545,0x76c8dd91bb6c95a4,0xec734ae5965850e2,0x6f12bac23f596429,0x7c487df124924939,0x9d8d4aec167c6e37,0x6147a44a58f79659,0x5818885060a0aa4,0x40aac1441041a582,0xaaac778180c14382,0xa20a39569570d04,0x42f0d05f6ab10382,0xa834aac4ff137018,0xeb72ae320bee720,0xbed5982bfb480579,0x209de224c6da8a21,0x37c52cc9a9935145,0x11b326b2771f5932,0x512b2cd20abac9ac,0x9a404f4516da2267,0x12fa26a26895d195,0x11279b9335135155,0xb6cd1239aab1039a,0x16f0a7dc7d5669a0,0x47489d8f6b255e58,0x47eb2d9356e593ed,0x57896de25564924a,0xd8f78dc76b8f88dc,0x45fb2ccdc6bec03f] := by decide +kernel
-theorem a9 : Q 72 [0x252c2ff095585,0xeeb2585de92c8255,0x2d68311090230505,0x522c49209c818882,0x41049232a492dbc4,0xe249409829321296,0xc7b095c895b0b9d6,0xc4e24f636c0c4460,0x46c1ffdb0d05d262,0x5657624e7a09dd65,0x96271385bfb6db6d,0xb1ab6d92271ef297,0x2c29f596a5ab71ed,0x65965493d9ec5af8,0x9249256b71ef3385,0x9fb14aedb6d829b2,0x12f8d9404e270b1c,0x642e5b658dd92252,0xc7b095c966da4b4a,0x1440c4420460a0aa,0x4582074468d9615f,0xc04e270adc6c19d9,0xb685db66da5b6cb3] := by decide +kernel
-theorem a10 : Q 80 [0x1249a2,0x363a8d8ea92648d8,0xea363aa225732934,0x64e91c4271151638,0x38fa592ac9145228,0xd48a362809145ac1,0x924822b24060a936,0x1320ca5400ca6203,0x1f105109996b7123,0xf516cb284e18be2,0x495b646ec1275b69,0x54776db6d89d3123,0x7511ab659427139,0x564a5b6db6c8dd92,0xd92252c12709558e,0x6b25823e96b4240c,0x442830505522d891,0x87cc48c1d446ad96,0x509c4924adb4aa3b,0x96d91bb25b4921ba,0x23622a2362321a92,0x3622a23623894db8,0x8a88d8b3cab59358,0xdcabcb346a351a8d] := by decide +kernel
-theorem a11 : Q 88 [0x2ebe0dac0e3c,0x70f01818d683a5d7,0xc90609a409b16b42,0x8cdd203f82082080,0x41041698055041a4,0x126ebf0507904020,0xa2082280f3821504,0x116020de7c1927b0,0x98bd8aa8bd8ec848,0xdfd0dde2aa2f63a8,0x91afa6653e8cfd4f,0x523084e528e64877,0xd124d3294caf522b,0xd1bfa09224143378,0x820524132a21bba8,0xa23502357117b160,0x36f591a120ca4367,0x42491b249a2362a,0xa2363b2648d8aa88,0xd8ea2469e99949a3,0x2f5123684e22adc1,0xd75b4b254ca35228,0xd2491891af920923,0x570891a792082490,0xe793091a39209c89,0x84824130984c93d8,0x4c51497d19fa3648,0x48cdd4511f465ea2,0x2890e7a9ea37144a,0x27d26246a5e9a327] := by decide +kernel
-theorem a12 : Q 96 [0x4449,0x3f3048a8079c106f,0x3e0820823c704127,0x4060efc174104360,0xc0c14dc0c180c441,0xd820c2557068e0c,0x44111c2727010bbc,0x94111924938b55c4,0x60edc10410082080,0x45041a5806d04106,0x5975f80c141f58f9,0x8041160208208208,0x32d248301803041a,0x582a820936b80c04,0x1541a69ba3cb493d,0xc641a6720ab099e8,0x30184920c8082883,0x2d374707033d0622,0xa20832832d20e06,0x32c441941070e3e,0x3017660ffc06588,0xf33606444918184a,0x8983af40982d249,0x1d38270b092473e4,0xed0924124104e60a,0xa0aa0828920c0411,0xcb8208289238780c,0x798487de320c941,0x56130d064a0cb092,0x4192904106960ab0,0x31d820a0603072e0,0x820a28a55c80cf41,0xe4154181d3a178cc,0xc9c641bbfce41e55,0x89b80c06240c8087] := by decide +kernel
-theorem a13 : Q 104 [0x515d145145868208,0xa2ba2ba2ba2ba2e2,0x2bb0d05d05115d14,0x51458e8a08a28a08,0x3c82282841e08b20,0xa28a28a28a2e228a,0x2e228ae8b8114514,0x80e28a28a28a2905,0xd40622078228a28a,0x28a4071451437902,0x28a28a1b179c1b0d,0x8228a286c5143609,0x2b30450756d6608a,0x17f0756e91ff822d,0x6f6c4c24122c448f,0x7c122c2491f7e242,0x349247ee890491df,0x9311049209209049,0x4824ac48fbd2c09,0xc2ec4e247ce36176,0x387ae30a360ffe07,0xf1f0c81c3038998,0x91f382c589136b04,0x8469249ed1249311,0x481249ec92412492,0x91402493302c448,0x91e7922a2490fba2,0x412477e4c4522490,0x4924f64920920500,0x923df83d7b584d9c,0xc79f0181a49b0607,0x50992536db49b06,0xf9f038902536db1a,0xb84da6c603c50097] := by decide +kernel
-theorem a14 : Q 112 [0x126911a22,0xaa446c9241159203,0x51eb8064b102138,0x8289161add81227a,0x5054467c45f04e21,0xf8c133b115d6d061,0x469199345153476a,0x49888e9451d43cf5,0x293486ea28b107d6,0xd132a228a4682082,0x44f04106064e6dc0,0x6111c104181820c0,0xe26db70180c27270,0x380865e623c184aa,0xdb611780aae1a086,0xc92706c37202bd14,0x699487e89a89a437,0x46068aaf266a26a3,0x7dff5b7ed3ea2686,0x3ee3f29a6829d221,0x7909f7ad2b965883,0xeb2cab6d845d3395,0x7935964fbcaa6db7,0x93636f18fdf3d667,0x1ef6295d830fb1bb,0x27f298615698614,0x950120a1b087f607,0x4b82674a56990705,0x23a4a303a493446c,0x55446c93246c5545,0x1d5f34cca5451339,0x56b689946c75548d] := by decide +kernel
-theorem a15 : Q 120 [0x490,0x4060b2410182c980,0x301041d82b419482,0x91064a3211bcc089,0x4182d901ce0cc640,0x5b820820820e5091,0xe0b3090e0b208208,0x394c8382fb990705,0xf608309edc541edc,0x741c47ed2d048ff3,0x1048ef2dd71fb8f8,0x8bf63907d0b83907,0x51042c536491a15a,0x92d7bf163a90428b,0xaf830205040a8a02,0x4509b062882148de,0x2c1851c782a11bf0,0xb1246856a4b6b124,0x11ad0b5abbbc0904,0x28054584491a925a,0xf7e2c7524851c383,0x6b40a02805490456,0x480c140329493613,0x20ca545010bc4144] := by decide +kernel
-theorem a16 : Q 128 [0x2493dd145,0xc764c91b15511b1,0x1299949b74751445,0x5b8f6b692a651b1d,0x5522a4364d11b0a9,0x264a28a2254514a5,0x65b44a3aaa536185,0x4b0244f185c40727,0x12bf02415b1a3625,0x3e074b86c0e181d2,0x498d88d8aa88d8ec,0x9923622a23622894,0xcca5448c455b956b,0x1ba592a651a91469,0x394c6922a586c4a9,0x8d04ef5a1b1ef6c1,0x33a127d6848f5a4a,0x30a01d94c69212c0,0x911f0b892e4a98d2,0x4127611fe074b969,0x4ad090e0a474940a,0x1d249a23632a236,0x732648d88a88d88e,0x251b29517b1156e5,0x5ac6e964aad46a95,0x1a0820820d20ab81,0x80ca4174104155a2,0x117055ca032905f7,0x48ffc1541a613018,0x88223d6e55c641a6,0x23ccd4e372ce2329] := by decide +kernel
-theorem a17 : Q 136 [0x913b2372d0acb,0x2f2872c8dc80789,0xc492bd256c8d351a,0x68ef43b6931b11b0,0x933e29264998a1a8,0xd88950e6a294ad6a,0xda4a9951d552d112,0x325b0a89c4c72412,0x703a4ab625bac0e9,0x74940a01c913b42b,0x2372cb02f201e50e,0x5900f12307c4e249,0x5a1c8d376469a5bd,0x8574574574514514,0x5808228ae8ae8aee,0x25b15d8e9a2ba0a2,0x2ba28a2925c58e8a,0xe822ba28a083c822,0x82852e08b26245db,0x29130944e25fec2,0xd14117625bccb020,0xca0820ca0bba5060,0x30104106505dca03,0x105d051c4c06032,0x505d88832cc6cc6c,0x9249a28ea363a8d9,0x2648d88d8ea88952,0x948e21388a8b0a3f,0x4b2559228c75228d] := by decide +kernel
-theorem a18 : Q 144 [0x2698617258615,0x1209050d8e60e970,0x56ec127581d2e928,0xc0e90d93450c5549,0x3246c511b1d44a94,0xa89194ac11f5b4b2,0x54ca8eaa9146c926,0x88d8aa88d8ec9923,0x62aa2363a894cca5,0x448c455b857eb696,0x4a9946a451b249a2,0x362aa728d8ec9923,0x62aa2363a894cca5,0x448c455b856eb696,0x4a9946a451b249a2,0x362aa2363b2648d8,0xaa88d8ea25332951,0x231156e6dada592a,0x651a91e5228d924f,0x7446c55446c764c9,0x1b15511b1d44a665,0x2a24622adc2af5b4,0xb254ca35228d924f,0x7446c55446c764c9,0x1b15511b1d44a665,0x2a24622adcab5b4b,0x254ca363aaa451b2,0x49a2362aa2363b26,0x48d8aa88d8ea2533,0x2951231156e6dada,0x592a651b1d55228d] := by decide +kernel
-theorem a19 : Q 152 [0x90d934515511b1d9,0x3246c511b1d44a94,0xa89188acdb58dd2c,0x9532a3aaa451b213,0x1450c764248dea2a,0xa2f62247ce999ea9,0xeac652894493294b,0xd8eaa9144c448b92,0xc3227135c13bd686,0xc33c15bb1ed6da4a,0x30a01924f7451431,0x193246c45446c44a,0x8a228dc7b5b4951a,0x8d88a28d48a34cbe,0xb44d44d44368faee,0xee6a26a3e9efda7d,0x44d59defe534d274,0xc4a8b65a1389c7b4,0xb651dc99d91bb259,0x22763da570cd6596,0x5bd6adc7b5965952,0x4f7892492566706b,0xf6295d834fb1bb49,0x27ba2362a8d8a3b2,0x648d8aa362362253,0x329514455b835eb0,0x67f49523cc55228d] := by decide +kernel
-theorem a20 : Q 160 [0x130,0x9c482458b2248ce0,0x9171211a4923a744,0x82493fc988e24639,0x9248e7c924126927,0x6a0904904824a586,0x17658614120a181c,0x35bb139f6074bb13,0x7c607244ecb135d3,0x396263ae72c4af58,0x8be8d796d5105f13,0x8d6493dc9249277a,0xd75b858fb697041f,0x5b81ffa5c0c7c14d,0x86ca0271389ce30c,0x855b2c6eda65945b,0x2ca1389256cb6d2e,0xdb6db244ec7b4ae5,0x9625bacb40d5b894,0xeb2c881f952474f8,0x9249256b72af338f,0x78dc76c6ed817fa4,0xc36162d82c2c2412,0xad82b763d83a5d2,0x51a0386c0f70763b,0xa0cd85d14154271,0x37c5c81072525d36] := by decide +kernel
-theorem a21 : Q 168 [0x168005a15c80019,0x5a151400006406,0xc5405a2eb4322dd8,0x5c71ba6d31b86172,0xcb0c2a25138a4e09,0x5056ec2f7581d2e,0x92856ec51f581d2e,0x928c0e924d0d46c5,0x5446c764c91b1551,0x1b1d44945d332951,0x231156e287ada592,0xa651a9146c927ba2,0x362a68ed446c24cf,0x8ec992362aa2363a,0x894cca4dd0ba8918,0x8ab72ad6d2c95328,0xd8eaa9146c92688d,0x8aa88d8ec992362a,0xa2363a894cca5448,0xc455b85deb6964a9,0x946c75548a366986,0x17258615244e1f78,0x241430382b76283a,0xc0e97494607486c9,0xa2862aa2363a696e,0x4c91b1446c7512a5,0x2a24652b0b9d6d2c,0x9532a3aaa451aa28,0x8216258d491a15a9,0x2da8b1d49046b4b6,0xa281d7830205040a] := by decide +kernel
-theorem a22 : Q 176 [0x2482,0x83a28a0ab9115905,0x8a011449b4c6e1,0x5490508a8e851b0a,0x35ab6d251573b34f,0x6261248b96861285,0x89249888ab90486,0xd224914121b24914,0x1253f249002a1501,0x5000808542a15000,0x2821901b0c8567a,0xa2006c322720802,0x8320000b42a02a06,0x400b4322d000a832,0x36014fc0150645b,0xa1d28646c76d2400,0xe813223311b14900,0x8064da63705240,0x114dc21b0d6e92ad,0xb4976261248cb430,0x940024a5e4c44946,0x924c481248249249] := by decide +kernel
-theorem a23 : Q 184 [0xa28a2814,0x5145140a28a2a04c,0x141e40ad31450450,0x295dc50295bd2256,0x596856c5224e1bf2,0xcb2d8a571389257b,0xb92437b6d2ec75bb,0x438dd68a28a28145,0x140a05028a28a0e5,0xe8a0f2052b38a081,0x40a28a28a2e75a04,0x5571145145645141,0x141c451451450502,0x2957c5171074b682,0x2db88ef607914514,0x5145028a28145028,0xa4a141e40afb1451,0x41140a5571410281,0x5f600a58540055f0,0x13806c2a03600b4,0x140b406c321f62c,0xc9445a002ab8a23,0x2402a78a49248a28,0xa28b88a28b9022aa,0x28a28ac8a2822838,0x8a28a28a0a0452a7,0xed6ec0f22800002d,0xa8190000b42a2d0,0x2800321f603ec542,0xd168b40bb438dd8e] := by decide +kernel
-theorem a24 : Q 192 [0x1681281680050,0x186f0401432,0x15000000808544b0,0xd0c8019000a002cb,0x8028200ac8320000,0xb400ada3b03205c7,0x3200a0000b7e00,0xab60c8171d2ec000,0x150a80040400a854,0x5005b68063141,0xc866d1d8642a2f2,0xca00a0c80000084,0x1280318249005,0x84000002d0,0x1a605a05405a00b4,0x12480292000a800b,0x6e002702d7969cb3,0xe06ac0059700500b,0x1f68ec0cdbb2052c,0x3922db40057f1492,0x4924900000000000,0x5406980c8250063,0x15fc0149040149] := by decide +kernel
-theorem a25 : Q 200 [0xd30a82f7,0x8009c03605a25003,0x600a032036190017,0x9c524321a62c0c99,0x402bb8b032492400,0xc85432140c800,0x32150151400190a8,0x640b0321a6015bc5,0x8bd46ae500000210,0xb000000d802,0x9200542a150a8540,0x1010a8542a150001,0x406406c321517905,0x10c80d8642a2f20c,0xa02a28322aaaaada,0x3b55954d45556d65,0x954d6590db2af28b,0x368ef194d3400000,0x1501a6002e,0xf800bae2e5e92080,0x28005a02b68063ce,0xb400b4322d000a02,0xa1a6016dc0150b45,0xb68ec322d171c6cb,0x430c8171db0005a0,0xa5800b8e0069,0x81ab0280a81e803d,0x173c5cbd241005] := by decide +kernel
-theorem a26 : Q 208 [0xa8,0x1280a80050000001,0x100c1e00a0000c6,0x630011418cc77,0x4700c6630002018c,0xc6018c002d200045,0xc0e2ba28a2c921,0x3145ec5cc467b2f9,0xf1451731544a8a22,0xb98aa24994ae490d,0xa5ea35320000000c,0x6e0000001501a602,0xa05040b412481680,0x292000150018bc00,0x4e062730f985c00d,0x800c1e0181c50036,0xa8ec0b550297fc91,0x6da092402bf8a492,0x48a282c5028a28a2,0x8145145405045029,0x7bc5141529141e40,0xad3140a28a28a28a,0x2a82f228a28a2822,0x83c8aa8a28a28305,0x14180f2297dd2079,0x1591451451451455,0x115515914514515,0xd045079145154645,0x141808a5e7481745] := by decide +kernel
-theorem a27 : Q 216 [0x10800000,0x5800000058f14900,0x168545a15032005,0xa191686401405406,0xc320b1e018c54191,0x68b8e94322d171c6,0xecaaaaab6aacaa6a,0x2aab6b2caa6a2c96,0x3d95754fca2cdb8c,0xa69a000aaa000638,0x8542a150000280a,0x85551d864199c321,0x5179071465600028,0x200a0c8000016000,0x1900320197c94,0x18bc00657005028,0xc9e2c044615015,0xa800010101501b0,0x18d5140542a191e,0x86418d5ba38bc828,0x801b005641005064,0x2a005551d80040,0x4054191c00631400,0xd39e8205be84c2a0,0xc62f20f200a0c800,0x5400d800c8e00,0x6407ddf3d0001,0x8fc014000362c05d] := by decide +kernel
-theorem a28 : Q 224 [0xc0d,0xbe08540c0dae0918,0x1d8988d0749b605d,0x936db00d83452c2a,0x1b1d800d9e005006,0xc06c06c06cd10833,0xb8b08342a0362d01,0xbf426190fb1718b3,0x465600062716005a,0xf15240d8e0d00360,0x35f8032108558b0,0x34680d8003600aab,0x60d34030f8b802d3,0x8bb60d9a6b73579b,0x9a9cd84d84d0d86,0xc3669a7e134bc269,0xa3c361b84c6e6178,0x1fb0c259f8618610,0x6870000000a09436,0x1300376800b2e280,0x1b0d801b000a0015,0xf7003078a9200000,0x33f81281ab0002c,0xb920033b80001401,0x4100030380000042,0x64580016800,0x36066dc0058f2452,0x451451453378a28a,0x4e0708e2aa2c0c51,0x457d8a28228388aa,0x8a28a297fc127d07,0x9143628a587049a4,0x1c450d92483c8b5b] := by decide +kernel
-theorem a29 : Q 232 [0x3578000,0x5040005a001513,0x5b00001b01500360,0x24001900000d000,0x2820000000b0210,0x15000000524,0x161272f00054000,0x9373e06cf35f9a9c,0xd5800e4e00a0320,0x5337922d0018bc52,0x4038f8a49c5c9240,0xe1e02a05200240,0x150000680001410,0x4200001c1,0xc001901b62c00001,0xb60006ff14127160,0x6f701500037780,0x4b6c000024034000,0xa080012482f11f0,0x9059b9c9c4ad0c25,0xa1124c149c23931,0x1489149245249149] := by decide +kernel
-theorem a30 : Q 240 [0x5400a81,0x280280003b780000,0x7670051417400150,0xa80a8004042a150a,0x8000318a03203619,0xa8bc828801b0a81,0x790401419000a80a,0x8540020202a150a8,0xa00d58063545e,0x410c8b7d0986418d,0x5ba38bc828802832,0xb40b42a06400,0xc8b42a00a000c80,0xd802a02d170645a2,0xe3a5d80002a15000,0x31c0400a854000c6,0x280a8540b6d0a814,0x10c8b67a0ca15028,0x325201d7c05403ab,0x800e9e0024000054,0x48068000028200,0x2a0005806c7000,0xa48001d1c002e,0x24e7e000000c80a8,0x4e23f0a589434c0,0xa02a0362d070f,0xc839b8b84724f68,0xcac0005240149249] := by decide +kernel
-theorem a31 : Q 248 [0x215042a000085,0x4400820c40c06020,0x8228a080000a8079,0xf00000001900f5e0,0xb956c002c05d000,0x15b40c7a740f2e0,0x66d005000078f00,0x5405b68ec0b45c68,0x640b8e376d893d3e,0x98dcb490508f0e2a,0xc2e5b6928bb1d25c,0x2e00042d085a0a47,0x48148ac0820c3bf,0xc4a2481e503cf800,0x360f2e000d810100,0x36006c360191c581,0x82006e500361b3bb,0x818b1410d805c714,0x1005043720029615,0x1e3c007873bf80,0xd86ceee1501b0d80,0x2d00502d01b0c87d,0x8b034da22d0018fc,0x54d805bf15365472,0x9b80c80032043410,0xa8642a2516864321,0x9179051003200140,0x687005040159064] := by decide +kernel
-theorem a32 : Q 256 [0x5a,0x2c000f2e001ab0,0x6c0a00f406403f,0x3800fae2e5e81401,0x6027df007a15007a,0x1901401b34eee190,0x6e51280280a80d,0x8647a2e3111680d8,0x1e8b05a3d17d46a4,0xcb34b36b36b26a21,0xb34fcb6b36b26a36,0x86eda7d46db4278c,0xa69a00542a000150,0x63808542a0001506,0x3140542a191ec341,0x440d585418c56410,0xa82e78a0c4622633,0x198cc663319f5cc6,0x8ba633198cc6b3ad,0xa2e98cc6a9f3d175,0x5adeaddd0bbaabe4,0x5405400202150a8,0x542a2d128642a2f2,0xa21500002800014,0x10050640003db816,0x802d025005000001,0xf1c0005005809efe,0x487b780cd145055c,0x88cc82814114182c] := by decide +kernel
-theorem a33 : Q 264 [0xb42,0xa2d0a819d6801686,0x45a1900501906ef0,0xc80d802a0c8b45c7,0x4a19168b8e976555,0x555b5565535468aa,0xadacb2a9acb27f76,0x55e5166dc6534d55,0x5555b55655351555,0xb5965535965b6cab,0xca2cdb8ca69a0b3d,0xb927a7c4e349c4e2,0x7120b373920b2416,0xbc0bc4c2492eb24,0x925d7e924bac925d,0x7e924bafdbe392eb,0x249240005a151685,0x40ceb400b4322d0c,0x80280c836b86406c,0x150645a2e38d943,0x22d171c6cb43d955,0x5556d55954d51a2a,0xab6b2caa6b2c9fbd,0x9579459b71968669,0xa000aaa001010155,0x41e7c00280155476,0x6ac0545e41c40b4,0x318a0e200a0c8aa,0xaa8ed5b556553515,0x55b596553516436c,0xaa3be5166dc6534d] := by decide +kernel
-theorem a34 : Q 272 [0x34c2a310e0000,0x9c2962501b000028,0x1680d864197c5c23,0x9288b40065714900,0x5249240005a15015,0x168ceb400b4322d0,0x2d0280a832f8071f,0xc9e2a16da3b16e,0x874a2d640b8eda49,0x33ad4e4d524511b1,0x1b3951250e2e8d87,0xb511bb652c52c979,0xe447ce3a67e4de65,0xe4fbe7bfc7937997,0x9a7934e5f288cda1,0xe32e32ca000a8542,0xa001010a80a85400,0x5005200a08641c3,0xc321517905100506,0x4555555b55655351,0x555b5965535964e0,0xecabca2cdb8ca69a,0x2d0a8b42a0640,0xb4322d0c80280a8,0x6d8641bfc0150645,0xa2e3a50c8b45c71b,0xb2aaaaadaab2a9a8,0xaaadacb2a9acb27f,0xf655e5166dc6534d] := by decide +kernel
-theorem a35 : Q 280 [0x150a85,0x400a8004042aa8ec,0x2a2d128642a2fa19,0xaaa003b780a8a00,0x50401419000000,0x28200b4015,0x1280f00069854008,0x70013806c4a3560,0x3b380280a80d864,0x34c540b9288b4002,0x920177c52492400a,0x85405400a8808542,0xa15000063140542a,0x190d39e828801502,0x820175c506414514,0x515dc70a08a28a2e,0x228bc8bce1411451,0x70a08a0a04506548,0xf0511790700002c,0xc4380100e,0x32034c0172f40a0,0xb01118642a19000,0xc810d042a250cda,0x3b0c8643229a1900,0xf8e19b400c8a0039,0x38028200ac832000,0x580000003a3802,0xa000b4014016127b] := by decide +kernel
-theorem a36 : Q 288 [0x1240a45404,0x1054917ab69106fa,0x24923503cc589049,0x25446824cc812492,0x492713a920ba4c44,0x993124e2490a8540,0x542a000202150a8b,0x44a190a8bc8442a0,0x50000a8a08028,0x320642a032006400,0xa054321512864322,0xfa1100320014001b,0x580322f292002a,0x15542a1554760010,0x10a8542a15000140,0x641d5c3215179051,0xc84178642a2f20e,0x28cac01419155555,0x4776aacaa6a2aab6,0xb2caa6b2ca09d957,0x94656cdb8ca69a00,0x2d0ada2d0ada3b0,0x33ad002d0c8b4320,0xa0320e9e1901b00,0x5419168b8e94322d,0x171c6cb43d955555,0x6d5476caa6a8d155,0x5b596553596503ec,0xabca2cdb8cb4334d] := by decide +kernel
-theorem a37 : Q 296 [0x27024938088d,0x52f3f90249433924,0x824924905140e275,0x2642492712492020,0x5680dcd08f731524,0x8148a80020a810af,0x908bdc90bfa25123,0x5244824107004dcc,0x142ba045a492d304,0x9283f04e14124927,0x624969824c249927,0xb152628a292ca5c6,0x49b9a8a289525a6b,0xd851289262492f54,0x922a4c5ec5144621,0x3e12847511514451,0x283f5eda3b8bd662,0x37144a24988d46a3,0x51381249c0446a99,0x24941f824924924,0x94893313a9321389,0x2492490410411410,0x5020c94505d06220,0x8208228320a08a85] := by decide +kernel
-theorem a38 : Q 304 [0x4,0x8809309426088f42,0xde7fe78969e549c4,0xa27f1389de34d86d,0x56897d292db4da6f,0x64c944793ab64b6d,0x91d92d3255703249,0x249433924924a0fc,0x9249f1924c246251,0xe4ad0c25004a1fc,0x94692132096d924c,0x45224025b6492012,0xdb24924924904824,0xe022341260211249,0x6982412493092419,0x924924514514502,0x8145745145000b88,0xa28a28223028a051,0x50de2f3e28bcf8a0,0xf210041069055041,0x24180c0710550650,0x6905360c06024da4,0xb4e53ec260301849,0x20ca6020820aa082,0x4830180f20a1dc10,0x6505360c050df01c,0x41a551d8309433c9,0x59064bcc264a0cb0,0x924192c241321380,0x975f255e7d40a924,0xb4c124a19c138544,0x924b6e1301249d89] := by decide +kernel
-theorem a39 : Q 312 [0x104,0x102805500ca8180c,0x40041008b983010,0x5048148c00104109,0xb0a0662f5688b751,0x240f29120920bc04,0x46824c0422492db0,0x482413b424906424,0x9240c1a608540c03,0x609189d896983894,0x57eda2341d26d817,0x64db6c4e2515e092,0xb453e022354c812,0x4a27c1209249989d,0x4984e249c4924920,0xbc482e060920b453,0x9311a09332049276,0x84e26f7e482ec84e,0x249c4e2649203119,0x110d10dd1031488,0xd062208564f426c4,0x5014da0623244682,0xbb30324921b0d90,0xdd11b1446c467b0d,0x50a55a861aa186e4,0xda88a88d88e4b1b9,0x572548d46a351a8d] := by decide +kernel
-theorem a40 : Q 320 [0x24,0x915f498a219c4623,0x9e128df511514451,0x289f4cc46e289449,0x312f52f4d09a3500,0x296150d8ec008e70,0x280360044d00586,0x221501b1680dfa13,0xc87d8b8c4590001,0x60084f152575f973,0x8dff1881b1a5595,0xd7c98065204d8b9a,0x1508e978e4904044,0xcab88c9375f40c46,0x2f6000c0502111f0,0x2b20b79f924451a5,0x185135134268d28d,0x7467a26a26a3ea21,0xcda7d46566c30cb4,0x334d09c80188d79a,0x446c099115524022,0xa04541022a0c926d,0x31a16467e9201ad4,0x8c7035ab01adcb04,0xcec8bfda4bb6caaa,0xaab6aacaa6a2aab6,0xb2caa6b2ca1fd957,0x94656cdb8cb4334d] := by decide +kernel
-theorem a41 : Q 328 [0x820834920c06,0xc1c41541941a41,0x48783018082a834c,0xb4948bc641a6720e,0x28c26030184920ca,0x612012417802520f,0x8a705024944fc169,0x24b4c138526124ed,0x98492482232400a,0x854363b000020202,0x20360017d0436151,0x486406fd098642a2,0xf2086d900043b8a0,0x802832243c241f14,0xe0a6e9d4021b09b0,0x606082a0b5370324,0xa6db61378589b4de,0xc85799972676088f,0x5041041028051fe0,0x194106907e608329,0x40041060a111e01,0x451414378208324,0x101001044a5892ab,0xafa064aa2064a3e6,0x2416492426288a88,0x672594b8c9373514,0x512a4b4d5b3d4ccf,0x5632545128926249,0x2f5122227004a47b,0xa409415249477827,0xa8944924ca49d89] := by decide +kernel
-theorem a42 : Q 336 [0x208208,0x2967041050301064,0xa282e820822c1410,0x4542820a40a47400,0x104109b0a0662f42,0x8a24fd44903ca000,0x42d085a0a470592c,0x94f40a45240820c4,0x9bc4a2481e502084,0xaf826255f4c2a492,0x9e0a5928f0004105,0x409070845ee492fd,0x1245251235249259,0x28e8148a04105491,0x7ba28927d1251246,0xa0794927e937b982,0x92f493ea044d9a09,0x2a64085494db6c26,0xc26d18e8b744cb9e,0x25573b05d89bd3b4,0x2fe9dea837c63a47,0xc1041028008a0154,0x32820e29f4060a0,0xe23e601045041041] := by decide +kernel
-theorem a43 : Q 344 [0x20820,0x820822805100ca08,0x2882818083291417,0x4004104104500847,0xbc041150a0820820,0xd20a208248301948,0x388288328348295f,0x603290710550699,0x6928ef86834c9798,0x4c064a088e124ea0,0x88e532927120924e,0x2024cc8108924a3,0xbc120924904984e2,0x75241766249c4924,0xa44ac91b72d0bac9,0x4b7e4a7ac91cb2c4,0xa2bf1389257b8dda,0x1d2ed0ed0cb43da1,0x4816967c94759239,0x65817900f1a8679d,0x697b0e05a29f02f0,0x2c16b1bb619cbb0c,0xf619cb787d81060a,0x154032a06030100,0x1040213601141041,0xa82150000200602,0x8296f0410503018,0x8208a28296f4b38,0x903a028df173485] := by decide +kernel
-theorem a44 : Q 352 [0x4104114105b,0x6082137e08145008,0x20e045581888a0a6,0x1d64db820822829a,0x704114514514f62b,0xa2a6bc5770a08a28,0xa2e21b17114361bb,0xa38a1bc28228bc8a,0x2317914360cec114,0x1372cc14454c3828,0xe598288a9a7073ae,0xbaea67dd35d45d75,0xd0ddd1c366ba8bbc,0x86d17da2e9ab3453,0x2e89a082082082a4,0x4417602e820820a4,0x418882ec05d04192,0x58882ec4419931f2,0x50530f0146a351a8,0x504104114104115d,0x41041164ec19031,0x4174188820820ca4,0x5808a0e20a6c9160,0x324060305e418082,0x833b912fe0ca649,0x22f414483240e414,0x514515d15d145828,0x228a28aeba28b050,0x45318ae8ae8a2e20,0x8208b0d069072cc1,0x1418000a8542a001,0x10a80a854000500,0x2f20e21909770c,0x8545e41c51005064] := by decide +kernel
-theorem a45 : Q 360 [0x10032,0x4064527810320568,0x10a88a2f89192032,0x989446824a87e496,0x49803b20212a4708,0x28ff13028dc6517e,0x5923a6d29936c942,0xf9281f6d26c28bb6,0x585ca289c5b5a87c,0x546e94ad29505d83,0x7b285f6041041041,0x5480c4417410415,0x7829105980a20ba,0xc820c92c06220bb3,0x281e031104368df7,0xd288a3512dc46220,0x8208a084ef820820,0x500820a7ff022a04,0x50535f164fbc0418,0x88a0a7bc10410410,0x5104150d80820820,0xa4418082ea208324,0xb018882ea25b9939,0xf0188827b4740e94,0x46228a79c009df00,0x6c00202006c00d8,0x1b0050400d86c04,0xdf8a086e07747003,0x6ca75c059821b818,0x1249264a28939f24,0xd936da71e2c986e2,0x91f61b49b55a8a29,0xb249b754ac9a498f] := by decide +kernel
-theorem a46 : Q 368 [0x410410450555e08,0x208208a0e2082082,0xaa754f8a0c901062,0x22838a9bc1045071,0x70388a28a28a28a,0x28a28a28a2f228ae,0x8a28aa5f06d628a2,0x8a0820822a99c549,0x52ea8fca8759653f,0xacb2d8b41bcb3ade,0x4fbcb4ed4ef969da,0x9bd4cf9661bbefed,0x837ab66ed967b285,0xc5145145c4514577,0xa08a28a288c5e45,0xc79c2822aa28aa5f,0x14511833b045171c,0x4b62838360ea41e5,0x1141c0016800002d,0x296028fc0b80,0x5406400c8014af89,0x1141e00003215000,0x808542a150ac6,0x4d0005401400a370,0x5040819160005cc,0xac1b9a8bf407289,0xc124982032032611,0xc10a802e68080dce,0x444194a80936b924] := by decide +kernel
-theorem a47 : Q 376 [0x402082282,0x165e00215041a414,0xd80282b270414536,0x8208a088c106032,0x9141141c41241044,0x60e00ec8084ac7c2,0x25b7898162e16587,0xa6f2c0a281da5326,0xc967b24dbedb5c28,0xa28a28a28a28a28a,0x28a08a2f228bc8a2,0x8a1b067608a08208,0xaa9714514515d145,0x745171170a08a28a,0x28a2ba28aaef1451,0x45145145155aeac7,0x1410411551e28a28,0xa28a2bb850451451,0x71c45179c28228a2,0x8a2ac1f157f82abf,0x45070228395ee08,0xb88395df26176d96,0xc2e573a8acf55b83,0x6bdeb5a520a374a5,0x4d94fe0ec1bc0838,0x514556f8a28aad71,0x455678a08a286c50,0xd8a2f2288f99d8a0,0x8a288c372b1419da,0x9dc1154be2e388a0,0xcec15538a0cec117,0x10544f6b1558e082,0xabf55ba151294ed4,0x14360aa459dced4e,0xe0dae6f419da0553,0xfa3ec180cee76a1f] := by decide +kernel
-theorem a48 : Q 384 [0x5aba000cb4,0xf934994df96c0400,0x373c81054cf0181,0x82a820820e060316,0x8e0ba0aa086c1818,0x6efbe0c0f36c10dc,0x64159f838aa08313,0x7018882239a03250,0x43703befcd11cb38,0x8c59b82082a82a82,0xa06031104154154,0x1069920301055055,0x8cc66320baadd1c1,0x75184b6e030111c5,0x1b6a2311002a0055,0x51d8004040540555,0xcef8000a0814b9e8,0x205ac8ec2a0c60f3,0x481137e23b000000,0x2a02a02a0010000,0x8080b1700100514,0x5145145145770a08,0xac8a28ae98ee8e28,0xbc98c5c2838ba28a,0x28ab2706f3e08a73,0x70388ae83961e08,0xbc83810082082282,0xa208540042a0a6c,0x55cc1903141760,0x2282282a5f049041] := by decide +kernel
-theorem a49 : Q 392 [0x185ce0390109c238,0x215c29789030373d,0x7bfc81cb4da2d1f4,0xa76ca87db6c178e0,0xe4042576e105d3e2,0x665df8cb6fd94da5,0x336c94ffb24e7edb,0xf9e0723b684aebc,0x1d1007e7899b45a3,0xe94c9b6cb3d9273f,0x6d24c23c55b63b26,0x25dbc512ebe23158,0xcb6f3be936a288d8,0x892a92db50c6db23,0xb4ccc47c45924944,0xac7c955938b4948e,0x9b771f4e3a351ab1,0x600a580036174e00,0x27001b00360002e0,0x296486f11f7df019,0x1b02b6b9f5cb935,0xb6d80a3f243771f0,0x492171e000000140,0x2a1b1d801bb400a,0x3741bb8f801b0001,0x400836150162e2ac,0x98ab0c0e4042570e,0x85705bfe26051be,0x1415b3a9b459fc93,0x6587ecb6b58b982b,0x775b7fcf44daac10,0xa840369b01b4da6d,0xd85b3a6e23734d,0xc8193295a7939564,0xa6c99da6d4eea2f4,0xde55924cef18eb5f] := by decide +kernel
-theorem a50 : Q 400 [0x104062322f9,0xe4901808201f9c92,0x220ca64501949380,0xf924b2494b8ae4c7,0x726897bf14522b32,0x6cdd1d2a956a1903,0x6700e99987792b29,0x36a28a194acb655e,0x4949ebd5ea504064,0x64bbb821581902d,0x6810ac1415b3c88c,0x924481bcfc920288,0x2a828820828180c4,0x4174154154154115,0xa1582cc641441057,0xaf22f3e028c44176,0x2d5e03290555f144,0x57b1188c1018bd78,0x810333760400c95,0x69f2032480c553c8,0x4c924b104a25e7a8,0x8015e81908446ad3,0xd288954fa8923524,0x91a8080005379020,0xaa5e6181d90b9af1,0xfe7000b77041547c] := by decide +kernel
-theorem a51 : Q 408 [0x442a1b1d800000,0x4042a036adf7c2a1,0x50c80db38070c844,0x1c550000057d8223,0x5978a086c081b,0x1202010411410c0f,0x42a0854021506d6,0x1162d9e03010419,0x514159382082082,0x820838180c60382,0xe820aa0c0c181e81,0x8301071541061301,0x8882239a03250447,0x395cd11cb388c5f,0xfc06440c94b042a2,0x645ad021510100d,0xae49244a48240603,0x252c10a802e68080,0xc868373524911065,0x2a024dae49208cc8,0x6c4a234182332446,0xc897ce0c0056810a,0x88b77901cac79223,0x24c0002b00afdc14,0xbefcabf241d00324,0x360322f7c081902b,0x40c9445b7c80ca64,0x511a092ab7924b24] := by decide +kernel
-theorem a52 : Q 416 [0xc80032043,0x410a8542a1516864,0x32198682a8002a00,0xa005c780282040c8,0xb00000015002a02a,0x80061b80080185,0xe00a2821b0000a80,0xa8540020202a150a,0x8000a080b7f00c6a,0x8bc821916b23b0c8,0x31ab747179069020,0x901041828211042a,0x10a806d60022896,0xb80c041064041040,0x208208a084410a80,0x854115800820832,0x820c613c0418c071,0x417602282282adf0,0x490410402a820ca0,0x8301928a08055041,0x60f820c60b8a0021,0x50776002b7704114,0x1045055ae0e04160,0xf8000aed60adbe5c,0xf4b9e567920dac10,0x820a2082c170410,0x41041144f9c0418c,0x714111820c04504,0x460822827b049041] := by decide +kernel
-theorem a53 : Q 424 [0xb20aa08288,0x20a86c0622082a82,0xa82a82aa46d1d82c,0xc64166226820c92c,0x60332efe0301573,0xa51148c888288208,0x28a05180820820a0,0x6020baa820b05e45,0xf3c05188833e7018,0xc5115222000aaa0,0x101015558be02a0,0x28202aa8ec062b,0x80a8bc8388168063,0x71a4089df120000,0xb40000b40029602e,0x9c014b02e0032032,0x313c00c47c48000,0x8480190a80190a80,0xa0543200642a00a0,0x2a036190ca64d0c8,0xb406c06452432194,0xcdc7d3ae19152aaa,0xaadacb2a9a8aaab2,0xcb2af2ada1b655b8,0xfa75d566d1de30f2,0x680150a80005418e,0x2150a80a8015063,0x1410a85432199c82,0x880b9f0a8318a085,0x4295e088c44c6633,0x198cc66362398d17,0x4c6633198efbe8d6,0xd174c6635587e8ba,0xad6d72ee88ee3eb3] := by decide +kernel
-theorem a54 : Q 432 [0x1a40b0b16,0xcb0b09249241242b,0x703a5d25d995f903,0x91b80a361703a637,0x6c0a44c2513994fb,0xb70a08bb327f6d9,0x92f249a288a8a499,0x23628a2254a56314,0x5991fa688d351a68,0x642a000190028605,0x42a150a864328d0a,0x8002a00a000d802e,0x194191502010410,0x41141088215042a0,0x85410a822b001041,0x8bf78083190e282e,0x820c5f7c041948a0,0x88c1141583824820,0x83282a820820e060,0x325079058fe0aa0c,0xaab17c1976ec161b,0xc6419410631de031,0x8de088e680c941c6,0x557fcd13ffb592c9,0x70c0ec8084e4c10a,0xe0c57c4c0c2f1815,0xfbe40e9b4633e94c,0xdb2bdf649f7db200,0xa500185f5b0be302,0x910983f11b125178,0xe4abbe24bd4a2292] := by decide +kernel
-theorem a55 : Q 440 [0x3298d1854b02d27,0xc2e68792a6349049,0xd998f81d2e5a52b4,0x6978291d25c051b2,0x810b1246a496bdf8,0xb1d492159de0dad0,0x2901425249a28a9a,0x3b511b24cd274a28,0xea683a949ad1f514,0x59a2eb689948d351,0xa68ae8ae8a28a28a,0x2c04114574574577,0x12d8aec74d15d051,0x15d14515a1e2c745,0x74115d145041e411,0x414cbf0459099812,0x2c489683922a2496,0x5ba241259fe4c452,0x24904924f6492092,0x4814124820820aa0,0x828920c0652082cf,0x7041051259df0180,0xf30965bca59064a0,0xab09868325065849,0x20ca69d32ca2356c,0xb284e249272376d2,0xe8ee473db2376db6,0xc913b2572cb339d6,0x599becd7667accc7,0x5964cbfc4b2df124,0x92493afeecec6e57,0x6657e371b802ec8f] := by decide +kernel
-theorem a56 : Q 448 [0x45015a37ba4e,0x4e6df35ff6cbf5fd,0xf6cbf2d964d97596,0x59b1f89256cd87db,0x35ff49b6376c6ed9,0xaee913b2cd6f5964,0xee59aceb235e5bd4,0xd5fc492492492b5d,0x6dbb66a7e96dc8eb,0x7239aae2a80c4603,0x3642baa18e0a083a,0x37856495ff353f6b,0x995fb5d16511ab6c,0xa124924ed2ed91bb,0x6db4cb288d596449,0x24924e46ecb68ee4,0x73db646ec0078861,0x725b0a89cd472412,0x70396cd3f5b34dc1,0xd2e92e028da49345,0x15524c91b1446c75,0x12a52a24652b339d,0x6d2c9532972ca34d] := by decide +kernel
-theorem a57 : Q 456 [0xc2a4018,0x8c072481052dae15,0x925b7cd6fdae6efe,0x258208a0ba0820a0,0x60a0c04105150504,0x191b8a4785af8dd7,0xdac66fcbfbc06406,0x491192480820c51b,0x45a74d9725b9eb54,0xcd75a820820a2818,0x8830104146480c05,0x680bb0152244d8d9,0xa59f6e3b6ff5d4d6,0x679b7f7920a0a890,0x20c8db7592f4a3f5,0xabcd675ab4cc75ab,0x454e830504180c8,0xdc6d7c51bc2cba35,0xcd66a2cc0a9629a3,0xb814b131b5178ac9,0x6d39283f2752596e,0x4dfdd0a81888a811,0x70281052d1bc2b24,0xb1f9b0fb5cd9fc4b] := by decide +kernel
-theorem a58 : Q 464 [0x145145,0xda362b70fa15f568,0x3b89efef89041260,0x26e60b87d2001269,0x2492500492498112,0x6920b85c98893494,0x4c921a4c5145ec76,0x426e6a28bd8ea254,0x50c94fa8944932ca,0x525cb2bdf4505d04,0x1050a0828c828323,0x7149f1c1f109e997,0x19ef2fee08a8b703,0x8adbfe84765b3bef,0xef248c9317b1451d,0x91925bfea2aa2f62,0x25336c56c88b2894,0x4932948a6522bdc9,0x69b2c966fb924928,0x9c2dda0db1db6976,0x6f3e5969b2c92cde,0xf249c4a585bb0b76,0x816476c76d96cde7] := by decide +kernel
-theorem a59 : Q 472 [0x924f7435454d539,0x46c32648d8a2363a,0x895295123684e22b,0x377d6d2c9532923c,0xae5228d04004500a,0x28a22a28b0251b6,0xf0a714af0b9f35da,0xc697c073e041d30c,0xe401b9b81d2076d,0x94476f5e8b6d5604,0x104104152031105d,0x4104148830105d4,0x4106496031105d99,0xb5f01928223491a8,0xc451145170a2e160,0xa28aa22018d825c7,0x7507505a4e4b8bc,0x1bfb820820a06220,0xc04105480bb019a0,0x32506288d8d9a2bf,0x5c7f89f799ad1f37,0xa3e2a0723203a020,0xac8bc2b42f96ff38,0xdf6b9a2fafef249a,0x23628a18ec99c5e9,0x455446e29c4ea28a,0xd88acb692a34d48a] := by decide +kernel
-theorem a60 : Q 480 [0x2cc0a,0x9629827c2ba854b1,0x2534d8ac974b9286,0x72752426e4eb96cb,0x2747ac9659d0f892,0x56cabdb5ba4db1bb,0x6376ce7f489d9673,0xbacb2772cab591af,0x2737ef5399c92712,0x4924ad75b6ec8eb7,0x66a7ec6dc8e72fec,0xb0396481d4e26203,0x6d95706c089b6eda,0x14548542ec2a481c,0x8bdbb25caf9e79a8,0xf81ffb5150301c94,0x75020e8de15925df,0xce4fcf3cd3fda828,0x40b08c8b02c53c2b,0x24bafb5cf3cd37c0,0xf704104140c0602a,0x820a90180cd0180c,0x51486e4fcd15fae4,0x7bdfbccd0779b867] := by decide +kernel
-theorem a61 : Q 488 [0x240a052,0x649b2d328a28b22,0xf18dc9773ed76b82,0xdfb5cb2d85cb20b0,0xb84649389050d6e0,0x723b4a35bb6db0a0,0x1d9b785062301992,0x15d828293b7f6c3f,0xac9317e73bed73b,0x5f6a082282e82082,0x8182830507904144,0x514174514199678b,0x1f86278ecfdac0af,0xcd6032032448c926,0x7020c453461f4e8,0xf25d8eb541575a82,0x820a28188830104,0x146480c07680bb01,0x75fa92226e59cd30,0xbbaddd5faea6853c,0xdd41153a0c045041,0x1640614e3a9e2c5e,0x183d1ae6b35820a8,0x15957160ab9050b8,0x2702a29a74fa587d,0xe7cc0e9cdeb54147] := by decide +kernel
-theorem a62 : Q 496 [0x693626efe2c25b6b,0x78780b0b1369b04,0x2a96074ba4ba020e,0x9760450763810410,0x4504104104514104,0x107022ac0c94505d,0x59d4e08208a088f0,0x208228a631451451,0x45770a08a28a6315,0xd318a2f22e14564c,0x628a28aeff067608,0xa0e07115d073a7c1,0xc45e41c082083282,0x920c06520ba0820,0xd20a6c180c4410d8,0x20c267a08223a613,0x105d561249a4e2e,0x5348a2ba28a28145,0xe45141e4500e59c1,0x59782f07050ee0eb,0xd60ea000000c801,0x900609c0a5315dfe,0x2ac9c577b8a86f17,0x5bcf9ac104105504,0x124180c05d041941,0x5414d830177bca41,0x5554184c6410795,0x6131105584920bbb,0xe2329c4c84922897,0x5f245e7f0b09f492,0x4025044824ca4ca4,0x980824ca49228049] := by decide +kernel
-theorem a63 : Q 504 [0x2141888a85,0xca3ab14f0ac932fe,0x79fed706bf6a2a06,0x4c857541410714f0,0xac932be79bed7069,0xf6b90201816c2322,0xc00a4edf58a78564,0x993f6bb5cf2fc19f,0x274836262d961612,0x49208a5056e074ba,0x4bb3b5e020e97004,0x5076385145145160,0xa08a28a28b050453,0x18a2820822828192,0xe59e5cefd2f27975,0x34d72ea28a2e145c,0x28a28aa220540e59,0xc132383a83a82197,0x25e1e0ea81050314,0x80ed120455917856,0x4bc7f627f627f063,0xf627c540e4620664,0x2baa0a0ac8bc2b4d,0x98ff3c5f6b830fb5] := by decide +kernel
-theorem a64 : Q 512 [0x4ac4922a4488,0x29223c4e24125125,0x64c9241240241048,0xa012765965965bb6,0x482f6f449292db5b,0xb397f6db5bb355f6,0xd9a6913b2cb3d9d3,0xb965bb6b2dea7afe,0x589c4928eb7c26b2,0x64b4c9db23a5d9b7,0x91d8ecde7d96070c,0x903a9c4c406d06db,0x361c1136cf57924d,0x11b15511b1d93246,0xc45446c75129994a,0x89188ab7367d6c74,0xb254ca3572ca451b,0x249a2362aa2363b2,0x648d88a88d88a253,0x32951231156e6cfa,0xd8e964a9946a451a,0x28a28a28a8504531,0x8a28bc8a85045145,0x7022828114152a2,0xe5ddd2f4f95961bf,0x35ca4b42a045408b,0x8540a0568de15926,0x67cf47cf3c1b7c4b] := by decide +kernel
-theorem a65 : Q 520 [0x93f9c,0x9d9659659a6b2cb7,0xa836d3c3fe271249,0x24a249ef6db4b6ed,0xb1b723bb6912b259,0xfbeb2c9259a6a415,0x620c010210a01491,0x3b255e7ebacb34d6,0x5a068379641b55e1,0xff12abc492492ab7,0xadcabdb20efcf7e3,0xe59aaf66b3ec6ddb,0xb692485252cfbf58,0x235cde8a9ebe9040,0xc153ebc18024e6f0,0x421402857db8ae8a,0x1b17114514542822,0x8ae8bc8a1bc45751,0xa2f20a22bd7c5118,0xa1b14361bc3f8a1b,0x4b314360d22bebc5,0x1419d82282811414,0x913b2cfa759669ac,0x495956b20de589c4,0x924934aadef7ddb3,0x99f2cd57b357f06c,0x37a9ddb7cfe223c4,0x478be5f1a711186c,0x3787f0dacc374be3,0xc4623a717488df6b,0x3a4474b7bc927625,0xf0e48248c897bfa0,0x49a4924926126920,0x13b12db809d896d8,0x22124b4e6449cf77] := by decide +kernel
-theorem a66 : Q 528 [0x2596cab44ad,0x9a62a776271302fd,0x85cee105d8ed81c8,0xe030230a01c96c2e,0xc861708f13a06e0a,0x1b6c35bb6da5c280,0x7244a5956b259a62,0xa752490a9d420ab1,0x6008108500a256d,0x3659259f2f89c4e5,0x5a586db41b6db6d8,0xac913a05f96593b9,0x67ebac8d796f53e9,0xf138981392492b5d,0x6ed9cefa5b7680fe,0xc6dc8e4894b52b25,0x9a62a752c854ea90,0x5588300408428056,0x40e070cb405d03a9,0xc4e807c406db36e0,0xdb68038226991d9f,0xfe9225feeb259fde,0x966d8a9dc9028542,0xab106008108500a] := by decide +kernel
-theorem a67 : Q 536 [0x9db62606,0xb2cb2c7bc4e83792,0xb6d9fbfb649d936d,0xb6d89cb2ca0ceb2c,0xb417f13895b4db1b,0xb63764894dbcb419,0xd6595691c9579659,0x63556f2ac92564f1,0x3966abc3fe34d5b3,0xa3f2cd57b365f2cd,0x578dd057489d8f6b,0x1cb417d644acb3ad,0xeb966b27de58464e,0x2f1389249d4e3dea,0x69d9d0fb363f6581,0xcb240ea49c4c406d,0x6ed95706cd7fdb36,0x1c11323b6ede5b2c,0xa0aeb2cb1248b04f,0x44ec8ed8f726d8dd,0x9cffb63766bb9296,0x823a5a07eb259562,0xa752c9259fce2a0a,0xab106008108500a,0xc49248b91220a488,0xc9049c4e27120928,0x92b5009041228049] := by decide +kernel
-theorem a68 : Q 544 [0x59a17e0a962,0x981772d8929adbc5,0x64c25c944f93a930,0xb724960832820a06,0x4a0c0410515203cc,0x6680c0628a5925f,0x4a6ab857fa89755e,0xbe87bfd25822ed01,0x82e09e370a75b3c2,0x3d11fa879f5f9e27,0x427c9c4c25f13896,0x9e749c1b25b69b4d,0xe0d9308f27d4d86d,0xb787f249249260ee,0x4935b0d924924ba5,0xc9a4e6492da72436,0x1b25127b6dbc3fad,0x7f617031117022ed,0x87db038107624a6,0xb57159288725f0e4,0xea4877c9b9fa1503,0x1115022e507f4814,0x829629e159287fc,0xf7fdae0ebeb9fe4b,0x421d69341ff65962,0x726eb4fdd9307727,0xc64873c9ca393e3c,0x482492a234126640,0x9249249309c4dc7c,0x905d909c49389249] := by decide +kernel
-theorem a69 : Q 552 [0x410415203221e082,0xa69c80c04f73657,0xe03014a03107d5e4,0xbee3eb97edeaee3e,0xfc7d5e79ee3e22f0,0x41050208a0830185,0x390ff8b8f868746b,0x9ac25c9264a28a1e,0xf24d93c9c5938a47,0xde4d12ab51453646,0xea52753a3564d287,0x78208a08208288a2,0x8a2822a8282e820a,0x4191b8b87867f90,0xe7dac113c25a9054,0xe40a532af364bf2,0xdfc9d5e7dfed5e10,0xfecf38208a0ba082,0xa060a0820a228a8,0x1e4191b90d786779,0xdfdac10bcd46076,0x42130d7074c10061,0x4f899b4867e94c9b,0x3a7f6cb3d9431f6d,0x16bbbcc969a17ea2,0x529378f64fd6efb,0xbd09fde3c1ffd867] := by decide +kernel
-theorem a70 : Q 560 [0x4144105,0x140c04105192028c,0x5680c6be032448c,0x889a5334d4f17f89,0xfeba9b1a73496082,0x83a1f40c44180a9,0x180ed0176028a91,0x23222694cd8cfb6e,0x2ceabc4f9a24f373,0xde28a2ba28a2e87e,0xa08a28a28ae8208,0x22c04115d9811418,0xea25344d3e8c65db,0x7157c9ea892c1041,0x510410410515a0a,0xba2822e05d7e083,0x2370d2f231f229e4,0xeb048f359236e32d,0xb8c393145fe28a2e,0xefb8b7c4633196dc,0x59d26d4511afb8af,0xc4490d92db4db8db,0x662aead914f24944,0xbadc955938b49b8e,0x9b7db4e3a351ab16,0xcb314766d89fb36b,0x3137897b3686ed66,0xd671893b21b0ddae,0xe7757c0db76dadbf,0xedc47edc5b724054,0x924887c5b0f4ba75,0xabcfd75ab511759e,0x790190180a80a881,0x648db7592f4b9f5,0xabcfcf5ab42375ab] := by decide +kernel
-theorem a71 : Q 568 [0x410450410,0x5030506020828828,0x505d0410614e2ede,0x1b3e479f6b23ef09,0x6082082818883010,0x5105480bb0145680,0xc06289191134a66e,0x77fd8f7aaf13e689,0xfcdcf7c55c664d14,0x79e28b08f77fd2bc,0x763319c1b4ab4db8,0x1b655b21bebdc526,0xd45122fb09c47659,0xd9fa5d2a4dd748c0,0xd72914b390182832,0x477e031491192404,0x10645aa363a8eb93,0x1c75aa13ba25c80c,0x64924c0c88a68d7,0xea0ce4c6fd6aa39e,0x896008e3864011bf,0x12fb01901b0000,0x57d81680d921bed,0xdf7c32c80ec71496,0xd80dcf27b6052410,0x5220c44180820e87,0xe480c07680e87e02,0x8a9123222694cd35,0xbb6e30edbe839a26,0x7379fe818948a36e,0xa680a92259178d5e,0x4c51f6bb5c25fc4b] := by decide +kernel
-theorem a72 : Q 576 [0x244e927e,0x4ae59608fc91f2d1,0xf78e7c69d688bacb,0x291fe2616f892492,0x646eb33b1b8eced7,0xc6eda45e85408a81,0x170a8140ad1bc2b2,0x4e1fa44f9e7824f8,0x968540c445408b81,0x4082968de1592707,0xd017dae15fe25a15,0x6222a045c0a041,0x4b46f0ac990fe807,0xed70adf12d0a8188,0x8a811728ea05020a,0x5a3785649bff401f,0x6ba42f89790a8188,0x8a81170281052c53,0xc2b2641f9fefb5c2,0xafda9fc85408a811,0x70a947502810b14f,0xac937be903e79e1,0x53e25e42a06222a0,0x45c0a052c53c2b24,0xddf9fdfb5d1ffc4b] := by decide +kernel
-theorem a73 : Q 584 [0x122734f,0x2372972cd381e59a,0x6b2cb7aa52f89c49,0x24928e33c26aeefb,0x6d91d2ed91d8e474,0xa3d0a948db8a8117,0x405020a5917b764c,0xa1f40df6b858f896,0x4e996c4c46ad9650,0x9c49224fe96da5cb,0x6db6db0a0c4603b4,0x2ff6c0ec494d78f8,0x5f2515e4c0bc9cfb,0x9324f272fe08208a,0x9d06022a04106030,0xa724ef177f0e4e8d,0x73584bc083119340,0x52c53c2b264dfa04,0xfbc7a4bfb0cf8548,0x188c05651d408293,0xb7f6b85649c7f407,0xf6ba4cfb52662460,0xf11ab2c89c4e92f9,0x224ae96d2edb6db6] := by decide +kernel
-theorem a74 : Q 592 [0x215206222a04,0x5c8140829645e159,0x2757d047dae17be2,0x5e42a40c445408b9,0x281052c53c2b24e,0x9fa07fb5d2c7c4bc,0x492092482e234126,0x640924924c2713a9,0x20bb213892713895,0x1291df8a2c920414,0xb64ff6ec995fe837,0xef1e16fec33e1418,0x8c0720414b14f0ac,0x93a3e7efed74adf1,0x2c9cb23b6c4e51d7,0x596589244abd6db2,0x326db6d8dda4c945,0x14515dde28a2cb6c,0x92495eff27f7bfdd,0xb4e54f7bf798c5c5,0xaf71fc33e42a0454,0x2e1528eac53c2b24,0xe6fa53f9e7859fb5] := by decide +kernel
-theorem a75 : Q 600 [0x41,0x4140c44180820a9,0x17603341fe03145,0x2226e4dcd15fb2ef,0xf1bccd1979b94748,0x95ad59646c32ffd0,0xa265ef933964cc32,0xefcb1389c4c24af7,0x6b75ba1d2dbb43a1,0x841041045041040a,0x1065cc1888a0f20,0xc045141049041045,0xd1b15cb7d16f2e7d,0x463e4b9248b0ee2c,0x80082a4da80a4418,0x8c40a441041808a0,0xc041041141050301,0x64a282e82082283,0x5041150a0829205,0x22a02082a48bd5a2,0x92dfd1251246a079,0x49642a7414283111,0x50285ca5ae857528,0xea05020a5b5c2b24,0xebfa59fb5c2ffc4b] := by decide +kernel
-theorem a76 : Q 608 [0x482c7603,0x58e8a2ccfc50623,0x20aa48e832229a15,0xa45feaf353574367,0x573f494534f5b83e,0x801446a1666ea29,0x8d8b2364492360b1,0x448a468a28b88a28,0xb850451451711668,0xe282283a10e08b88,0x38117907528b5ebe,0xee9997d3a8d7cd74,0xdcfc19a382b4cfd1,0x7bb993ea35799bdc,0xff51451451454282,0x28a28bc8a8504507,0x41fc1141408bc82a,0x545cbbba663f2ea3,0x4f35cb73f9242628,0xa4beccbd7b27b264,0xf14515f663ea2254,0x65333d88b28944fa,0x4c98ba5eaf7d0410,0x650703110602083a,0x61f0176033421e03,0x2cd3488fb9375e78,0xafd97ff8de7e8cff,0xdca3cc3e4c9bcc1c,0x572f7798cdf28fe3] := by decide +kernel
-theorem a77 : Q 616 [0x5d7e4e3e70f7316,0x6595d7d12ab163a3,0x2085025ef0033b6f,0xf8a01be7e31e6ff2,0x4920b27b09bafa11,0x58bd163a23220305,0x1022f3e0830500c,0x9377041041941a41,0x749d2906020835b0,0x5660ba4cee02fb80,0xce4146130c067a0c,0x94176220d309f613,0x253248693145ec75,0x7b2426f9ea2f63aa,0x4ddd12a246188a86,0x528926594af4948a,0xe52f451451458282,0x28a28b30f1414583,0x36f04560a35c1658,0xdfcd60dcfe4064db,0xe0304064a0893070,0x64060325064d2584,0xc91a722324b24163,0xa28a2cd1e020c960,0x336780c45342b48c,0xfd5e686eea69eae7,0xf3678b020a49162b,0x463cd7f51b7dcff5] := by decide +kernel
-theorem a78 : Q 624 [0x101,0x8539db8ae70e8df6,0x5cf1c97730677f3b,0x7f9828144858029b,0x9739112556d4983c,0x26769b703c264ebf,0x18f37f1019203018,0x1906004030a79119,0x2220ca6450194cec,0x9c07c92592492414,0x82c90d575f40c95,0x48bd1606c0408041,0x8280648ce899b628,0x62363321ba26619c,0xbc50d46c374e3d45,0x545165b49526572c,0xa46e88924504a9d3,0x8c2a2499cf804a00,0x928944824ca4ca49,0x14024c9233ece5c9,0x8a219c7646499c3a,0x8aa8bd8894ccf55b,0x222ca25124ca52f5,0x72ca4549ec869310,0xce29213735145ec7,0x512a2864a7d44a24,0x99493da4b96522bd] := by decide +kernel
-theorem a79 : Q 632 [0x22,0xc0622e7ee2b9d3a3,0xdd963af25e156045,0x9a0bb02ee0762636,0xbf715933ef251de4,0xb2c91d3924b070ba,0x21502283ce80c170,0x3b128b5f78ac99f3,0x9339f259648e7c92,0x5820820a0602082a,0x405d80cd0bf80c51,0x4889bb9f370bfece,0x5f7ffa8f367be6f0,0x1c1041055a41051a,0x67be483019480c19,0xeb820828933c780c,0x7984c2de320c979,0x84c34192fa130612,0x4832522820820a14,0x1e410518283c8208,0x30a717bf279f11ce,0x99727af097249a29,0xe7c51611f67fa578,0xec8cb38369455951,0x7b8a4da8a247188a,0xcb6962cd2707a479,0x5ca452ce4f1e4fe7,0x7e2b9c7bcc71f867] := by decide +kernel
-theorem a80 : Q 640 [0x106904194,0x104906020820d20a,0x6c180c4410d820c2,0x67a08223a6130105,0xd561249a4e2e2329,0xa1bd0bf14e0a6e94,0xdc09b06060829021,0xb02129b6dcc9d089,0xb4dc0e1f53b04373,0x32e893676088d501,0xf18f427041041045,0x41a41041a41f982,0xca45067fe019410,0x41045020a0505dee,0x28828208b41f15d1,0x45145145428228ae,0x8bc8a1bc45751a28,0x6c14459ff8a2e228,0x6c50da0d8a08a28a,0xe04505022828514,0x51682e28a2d03c57,0x49c08a28a1b14362,0x8bc8a1b9d86c5045,0x1450511790495983,0x31714194574126b6,0x8aeef05115c2e49,0x20820832820920ca,0x4176020820d20d01,0xc188833ff9482083,0x988fa0f33d04470,0x98882ec044649a0b,0x85e524890192280c,0x60a0fce492060ca,0x64517a0920c91a72,0x492437d26288a8bd,0x19c84dcd4517b1d4,0x4a8a189186228944,0x932ca5248ae522bd] := by decide +kernel
-theorem a81 : Q 648 [0x85a3f8a2ad517b,0xba1bea3d7a3392e8,0xfe28a0ec294c5742,0xf483eb477a2f92e8,0xdf28cf45fb9e53e9,0x62c01b4936036012,0x2846a6d26c1be7d2,0x4c45299b837cfa49,0x4d833b713822833b,0xc63d09c514514514,0x5145145045079045,0x2831b0581e0d15c,0x147f83ac358373f0,0x820822820821504,0x102890a78083289e,0x28223041808a088c,0x505dfe08a09ec124,0x1041041045008228,0x20832820e29f4041,0x888a086c08280451,0x504104154155507,0x33d064a0aa08328,0x20ea238301964a0c,0xa0ca0d0dc180c066,0x80aa0baacd81a0bc,0x92e2688e0924c04d,0xbf14e0a40130925,0xa64a04c24982224d,0x2612893490687e89] := by decide +kernel
-theorem a82 : Q 656 [0x41041060208,0x20822cf9c0419031,0x4174106032914104,0x5f99208385581174,0x170b81db131b6138,0xac9a5b9291725964,0x8fdc925820820cb4,0x820d2483019480c1,0x41a41a438301888,0x34af04184cf4188f,0xa0f30980c4417612,0x49a0d29e23291451,0x45145428228a28bc,0x8a85045145070228,0x28114152a2e5ddd3,0x49f95963ef35ca4b,0xc85d47f17685f83b,0x640e2776ec1fc2f9,0x3447273ee48f9c9a,0x4b9397f2662692e0,0x9241712268ef7315,0x124c2dd1209348f2,0x6229124824d24924,0x8248045049041041,0x4140c0623877d2b,0x82e820caa820a2a0,0x60c0653c820c9018,0x8bec1e6680bc1e4a,0xbb1235f63b07988,0xc44515020eda8ae9,0xe90f658f7e8de4b] := by decide +kernel
-theorem a83 : Q 664 [0xa28a2ba28a28a,0x28b0105160d35c11,0x58276f05968d6092,0xc514514517914114,0x514580828b0698e0,0xb0dc1a6782cb46b0,0x49608a9d06022820,0xc0646e52fe30be1d,0x9d1ae32e12c10411,0x4104104560822820,0x820d31f022a04504,0x4716a5fc041928a0,0xbb81041041041041,0x5202082082910602,0xba8820c92c06220,0xbb343de032504469,0x235188c441041041,0x548882ec0410410,0x5220c4417602e820,0xc92c4417603343be,0x4a0bb0148a352364,0x93446c511b1d9325,0x15511b1d5f351448,0xc4565b4b2548d48f,0x29146820820820a9,0x18882e820820a44,0x18082eb208324b01,0x8882ea25b9a18f01,0x88827b4740e94451] := by decide +kernel
-theorem a84 : Q 672 [0x20820a28,0x188830104146480c,0x5680bb015224644,0x4d299a7776dd47d5,0x7a9a11734969545e,0xa1f96a83acb5efd3,0xb965586d646e5bd5,0xc86f26f26e6bf2e7,0xbe7a2ab7addb3c5f,0x4b6ece37c8ec723a,0xe3e91f9245877164,0x41502910526d45,0x1488311041808a0,0xc93488d8a4584716,0x3b248a9df22c238a,0x82d19e40522082,0xc0450645b1377f1,0x70a73a4061553ff5,0x3dc10aa072cb03a5,0xd25c08a0e924a77e,0x8a2863b26a6fa515,0x65446e2a8bea1aa2,0xb622b2da4a91ab98,0xea450029ce000d8a,0x6f80097de0036006,0xc00057de003603c3,0xc58192b30036c80b,0x31712566038bc90d,0xc0c9241051041441,0x543603113410410,0x5220c06220ba0832,0x4b018882ecd0ff80,0xc94175248a362311] := by decide +kernel
-theorem a85 : Q 680 [0xa2e145ab78b85156,0x145405051609e7c1,0xd41def8244f269ce,0x92c5145c28a2e16,0xa28a2d59d444614,0x1298279707507506,0xabe4d37c12583129,0x24caaaf144b22f0a,0xc9aa3e79ec4fe21f,0xecf7820820ca8180,0x820a901760334051,0x80c514889a533457,0xed4ff13ef336a9e6,0xe7bd966a8ecdb53f,0x66d66134361bb591,0xddacc2cda1bb5e3f,0x3f6db5c7f8c30c2,0x8b8a62b49fd4dea,0x2fa90bc9685552f0,0x56a8b15a4dea1fa9,0x9c9752f141c8c80,0xcc9029629e15a4bc,0xf1faa0fb5d527c4b] := by decide +kernel
-theorem a86 : Q 688 [0x2b4e0ed30d81,0xd59f4276f2e7af7e,0x969b68b6d66511db,0xd6b020820820e064,0xa0bb010410650703,0x1107980f2083275f,0x110798d30668882e,0xc07188ef5cc9240a,0x456041054917b969,0x537d1251246a0794,0x8514107039162bac,0xba57d96467a7f92d,0x2157285ab78a2820,0xe555705205645edd,0xd63eb0f9e788bfa9,0xef896854e8281152,0x45172aab8aa2052,0xc8bc2b4ab9ebf55f,0xf3cf115f12c5828a,0x2d1fe0311952f91d,0x80a29ac2fa4a7e7d,0xf51eaaeea9deb2ff,0x249577d1454d511b,0xc9aabe9446c7551,0xdd4a4daa7a8ad8b5,0x49d6d1329731d48d] := by decide +kernel
-theorem a87 : Q 696 [0xa00a29ec0a054021,0x4140c41c12982c3f,0x4f9e0d6fc1d76a0,0x91fc106504104197,0x30192fa0820ca0e,0x603110790419f38,0xc441e6680c44176,0x688ef5c464a08208,0x20c04140c041928a,0xba08208b01808a8,0x504182c29d69f0be,0x96fd4791beb6f97f,0x145828ae8b051451,0x602094c1acf822b0,0x4f8e0b2d1ac125a9,0x5b70968923524b5e,0xfc58ea496bdf8b3c,0x70456be205004505,0x208228208205101,0x1410626e020c4450,0x7914104904104104,0x1c0c041928a0ba08,0x20d69c1045040a01,0x9df8208a2820e041] := by decide +kernel
-theorem a88 : Q 704 [0x145,0x145145e50a08a28a,0xaade28228a2f20e0,0x45052208ac82a5de,0x3cac5fa6bcf2b2c9,0x5e6b9781e94828a0,0xe4925364bf315c9d,0x5eaefe79e253ecf3,0x8208a0ba08a08228,0x208b567141051145,0x50505d04140830a7,0x189f0fcf2bafb584,0x9f84b27298d1b129,0x606abf85254c6920,0x8ae7ada22f81d2e5,0xa52b4ae38291d250,0x8a0e555555b5565,0x5f65555b59655f43,0x6c86d955e4fcd2cd,0xb8c3efb249a2f62a,0xa2f63b2649572c95,0x45ec77d44a6652a2,0x4623adcab5bdd2e9,0x532bd5cb2915e820,0x82083482ae060329,0x5d04105568c65c1,0x97280ca417dd23ff,0x5506984c0622088,0xf5b957190699a9c6,0xe59c465208041042,0x145141c3b8a28aa4,0x43c553d70a7188f0,0xfaf097b5848f95c7] := by decide +kernel
-theorem a89 : Q 712 [0x555555b55655d539,0xa8aaadacb2a9acb3,0x21f655e5166dc653,0x4d924d11b15511b1,0xd93246c55446c751,0x29994a89188ab748,0x5d6d2c95328d5cb2,0x9146a15031115022,0xe05020a5a3785649,0xfff581f6babff897,0x249a2362aa2363b2,0x648d8aa88d8ea253,0x32951231156eaffa,0xda592a651a9146aa,0xaaaadaab2a9aa345,0x556d65954d659907,0xb2af28b36e329a6c,0x927ba2362aa2363b,0x2648d8aa88d8ea25,0x332951231156e8ff,0xada592a651a91e52,0x28dc85481888a811,0x70281052c53c2b24,0xfefabefb5d5efc4b,0x924f7446c55446c7,0x64c91b15511b1d44,0xa6652a24622add5e,0xf5b4b254ca35228d] := by decide +kernel
-theorem a90 : Q 720 [0x90,0x98a2a6a8bd19c84d,0x6dd55de28a3a89a4,0xba94fb3df53d48c2,0x13889927a2498994,0x91e52f49886c4e4b,0x61513ac3e4822958,0x1d2e5b585d6074ba,0x4a01141c913b42b2,0xc8dcb02f201e58e6,0xb201e2648f892512,0xb43b430a34ddb615,0xd74514515d14580a,0x208a2baecac57457,0x712d8aec74d05d44,0xb62ba28a28b1d141,0x1451410790450548,0xfc1164000019b401,0x69cf2840168005a1,0x91401237005b0786,0x45245a05c71157a2,0xe22dd9966966d66d,0x64d44275cfad7dac,0xdac9acdb27fb6936,0x9b6dc7d099a69385,0xd89d36c0a44c16c1,0xe91236c2d1602b69,0x5bccb4927ba28ea3,0x61524c91b11b1d51,0x12a5291c42711516,0x917e964ab245148a] := by decide +kernel
-theorem a91 : Q 728 [0xcda0675a,0x5a05a190050049,0xbc5a03600a85a05c,0x70b45b8d8687b32c,0xd2d9b59b5984da5d,0x2ed66d66166d0dda,0xfbc23fb6db8c30c2,0x4e5b4db2489c4e69,0xa4360ced06591db6,0xd8ac913b0cd65966,0x9a772cd35965bd41,0xbc4e249249455ddf,0x33b679be96ddb23b,0x1c8eb13c927ba28a,0xa362363b2648d88d,0x88d8ea254a5448ca,0x56933acf2fd2c951,0xaca48ae59469b249,0xee8a226a88d864c9,0x1b1446c4512a52a2,0xf6d09ad25f5b5efe,0x4a8d48d351a8d000,0xcda0650802d02d0,0xc8028024ae2d0d30,0x5245a055e8b45a8,0xdf6e8fb13a65b131,0x6d942492434d2da5,0x6eb6d2adb646edb6] := by decide +kernel
-theorem a92 : Q 736 [0x555555b1baacab,0xecaad79d5ac3d33d,0x957db33b3287655e,0x6965caf65fb2bfbe,0xa15215022e82a050,0x2b22f6ec9b27eb23,0xe79e273e25a5b0bb,0x2185c4eb23828038,0x6676db4b8500ecb6,0x5965962495b6d36d,0xb1bb244ecb58bd65,0x9a69dcb577d646bc,0xb7aac7f89c492492,0x8ad733b6c8e97672,0x7ec6dc8eede82a49,0xb81caeee814082b,0x6bb764d8df3cf135,0xf587f12f0a0c0724,0x82b735f0ac9403e,0xb17e79eb0be25828,0x820828820a86c062,0x20ba0820822b48c2,0xc05105d44106496,0x31105d9a4ef0192,0x82234a228d462311] := by decide +kernel
-theorem a93 : Q 744 [0x10a81150,0x22e1502815a37856,0x4a5df5aff3cf141f,0x12c1941041041970,0x3019282e820832aa,0xe069af01941e550,0x4193f780c44111cd,0x188838cb34476b1,0x1928208348328209,0x20c06520ba0d20ca,0xd20d65c180c441b,0x5b82a834cf499f3c,0xf41a41e5584c0622,0xbb0924d06d5f119,0x4801554002021501,0x50a8000a00005043,0x22c9e190a838d32b,0x50641451791451,0x4514190d04505160,0xb1fc1b47836a7059,0x78d6092c11410411,0x603011411622e6ee,0x59fe32f1ae5a7e12,0xf0ab416682ec0f3a,0x3b128b63beec9b4,0xb936772596493dc9,0x2582083483282092,0xc06520e20da3c19,0x41a41ac783019483,0x687055069967f26c,0xef3d06984c064a08,0x8e124ea0d9be5329] := by decide +kernel
-theorem a94 : Q 752 [0x5145145150a08a2,0x8a2f22a141145e45,0x70228281179054a,0x8b97774dbfe5d4a4,0xe6b94968540c4454,0x8b90aea05020a5a,0x378564a0bf5bdf6b,0x8a3f89628a28a28b,0xca141145145e4542,0x8228381141408bc8,0x2a545cbbba6ddf2e,0xa51735ca4b42a40c,0x445408b90281052c,0x8bc2b2504fadcfb5,0xc50fc4b924f7446c,0x54d511b0c764c91b,0x15511b1d44a6652a,0x246d09c455ba58eb,0x6964a9946a47948a,0x34104106540c4414,0x602082a405d80cd0,0x18a291134a668afd,0xb6ff8de66db3cdc3,0x3e42a40c445408b9,0x281052c53c2b250,0x3fadafb5d6c7c4b9,0x24f7446c54d1da88,0xd8499f1d93246c55,0x446c751299949b6c,0xf5123684e22add6c,0x75b4b254ca35228d] := by decide +kernel
-theorem a95 : R 760 2 (p [0x83282,0x832838180c94174,0x1041941c0c06220f,0x20833e7018883ccd,0x19417559a23bd71,0x192c86c9a2362891,0x8ec9923628918ea2,0x54a5448c11acab5b,0x4b04691a8d352291]) = true := by decide +kernel
+def R:=p0 B p10u2d3 p10u2d4 736 10
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p10u2d3 i n:=f7 Cp10u2d4.safe ok
+theorem a0:Q 0 [0x84000000048,0x10010c84511a922,0x40000546dc8d8000,0x80420063c91540,0x2fc014054000,0x434000341206002,0x180c8908411544c1,0x54000be050a80301,0x49180c3000600002,0x2bc2820d2403ba0,0x7e00a000150050,0x150002dc00100502,0x218202828908048,0x103fa2e81bc14924,0x9240821044ee4641,0x4015e864484012e,0x157029d62902002,0x7c0006448c302482,0x2820a28a05028144,0x9548608a89145049,0x44e40a05120a053a,0x91c4145201ba4940,0x408080978e89005,0xf2023e2160d00922,0xb249249222202602,0x608a881104388098,0x7f88e3119005f0d,0x266924365f64d249,0x10800c0d1803408e,0x8c4035121042009e,0x7d4a208360a518,0x1a01395c6edbdd80,0xee06fc7627126819,0xf2b95d2fb8dd8000,0xb000042092019d,0x28006006000000,0xe8400120002f800,0x57027811c001f,0xa0806e10802f1200,0x9d4832a301860001,0xe0000008292007d0,0x8000c80000017000,0x2002524922a,0x80c0014054000780,0x2800001080000024,0x20060108a08aa,0x35000001c01b0a36]:=by decide +kernel
+theorem a1:Q 16 [0x42,0x2002084,0x5044800300361b00,0x1000400ff9100,0xc0320007b80150,0x420940c0606814,0x864484321068ae,0x77a890a30498002,0xa30c301491800060,0x23200820d2200,0x32000300a8001ce0,0x540010408202181,0xc8480a8040a75d0,0x52492500802023a2,0x41a4644910a048cc,0x92492491111504c1,0x8c10408b209823b1,0x188c96330d86492c,0x9249240000160001,0x24880140c0000000,0x10010924910180,0x6401401800000000,0xa442010800,0x601900000df42,0x5002a00000a82,0x390a21449241b0c,0x60000000b008210,0x4030000c03200004,0x2021000302400050,0x2181210c844cc55,0x44851832000a8d86,0x190801a3006800d1,0xa220163041035120,0xd80d710480cf528c,0xa5181a00c0d181a0,0x58008212406b,0xa880e40000180030,0x8292033d0,0x80001900000005c0]:=by decide +kernel
+theorem a2:Q 32 [0x2,0x10088046d9a3502,0xb2322409b88248ac,0x9009249000000105,0xbc04124248201c80,0xc80a8000c0003000,0x2c00414122030,0xa06000c000840,0x1200002ce00015f,0xab853c06da0828e,0x104fc409bc92441b,0x7cf206c068461800,0x7c80001008410a1,0x9300080,0x180082920800004,0x2000023e00000a06,0x4109108025,0xe000000127000000,0x4101228042000,0xc800043c00840126,0x9000011f0006dc2,0x1170c88504138c2b,0x211248860c8d0801,0xf1860002e000000,0x24108a440000003,0xc8001be00a0600,0x5000002010884010,0x7000000c000840a8,0x540a000001504172,0x14428822b20c0518,0xc30002a00000410,0xa48a00280a81800,0xa000000000b001,0x21040000006d8000,0x17420000246028,0x430191210822a,0x8937d42a80005c0a,0x15006c30c0000058,0x2124880c03206,0x1800060000007]:=by decide +kernel
+theorem a3:Q 48 [0x20102a04044e08,0x65010fa00a01b840,0x42e0a00141e74924,0x828e920441e0820a,0x28a0502814414e31,0x538f0a0a0406e814,0xe319881c14e31982,0x814abb83a4414524,0x827f6889304c01ff,0x82081f716df5db61,0xef0cc0db90db03cf,0x2db83c87731990f3,0x240e7c92409bc920,0xbe40040efc05610,0x281d706481cf9248,0xa58161215201214a,0x8038f0082208824,0x888c0ac8c8914924,0x9249200000b00121,0x20802a001800db00,0x5c000058009,0x820000000000cd0,0x800181200c050021,0x81210c891068aa88,0x9428c21030142a30,0xc361860000004000,0x8401bf1220060300,0x1b70001405400000,0x2002008048490403,0x34060035e00a0001,0xa700000067c00001,0x4020a492403000,0x5015002ce0003000,0x600002065c208,0x5fe41848800c802,0x8002a00028000090,0x390242840cba881,0xb6d10063c0c03200,0x30e00000cd2001,0x40a050d9a0814084,0x120503a35a3b4149,0x249051d215208106,0x405051280a90090,0x1982805fd0051b6d,0x492413f480820405,0xa3472d8349026e04,0x8177804824924924]:=by decide +kernel
+theorem a4:Q 64 [0x80017fa0,0x4802f700002ef010,0x8120095a04a4010,0x482008824,0x888c920564844122,0x92492440049a0481,0x2e70041126800,0x8824a088003fe000,0x802a04c1788,0x277000420805be00,0x60000840930,0x15000a7c00191884,0x9a0820ac49a4c5ae,0x24910c4323016788,0x41200000000084be,0x484100b1c00000,0x18042001940900,0x840015400409401,0x5800,0x80afd082015b8006,0x210000210000066,0x8082af000a9d0240,0x2100200204a0080,0x414f8002c,0x41091480000420,0x120018018001095c,0x305e09000000a1c,0x4de2570047e82085,0x2e207dc4924180c0,0x9002ce30c00a3d08,0x49800008040940,0x10000000136d128a,0x21944b6f90820287,0x4094488536c64217,0x1938db62070aa2ab,0x6c4fe2d051050643,0x6c603310a7192005,0x7c0000ae08304ee0,0x9821410426f0a106,0xfae8185028141697,0xd74298d431440669,0x55d0aa14809e493,0x9226712f9389c25,0x72612449fafaf89c,0x4c30e123e6d881f0,0x5bc29e63876023a5,0x4980210008fc04,0x2118209c70890890,0xc9100c8d0806311b,0x88bc019ebaf8003f]:=by decide +kernel
+theorem a5:Q 80 [0x5d1,0xc3a08e3c70e0a29b,0x43304b622082088,0xab53aad19ba407f,0x4404414510518182,0x9462a25b0147104,0x1041220283ce8a25,0x14082968d1044944,0xa518a0a502c106f,0xe86ee3940a14115a,0x835f52c56519fa92,0xa24df60aa581df52,0xb1552a950aa51bf,0xa08280a19b829249,0x20a500a1bba04258,0x2357514a0a086de,0x2c905921b3820a0,0x8642000604803016,0x860484322441a7,0x8d15c32f51126fa8,0x518075c002854618,0x61a4020d7e083570,0xa0d3e23240e7c906,0x8f24024924924808,0x928810401728cfd6,0x8833740a049946,0x5e812540e7a92ac6,0xa8a4b22592970c9d,0x800181230140002,0x1812322421068ae1,0x93a24df50aa0c038,0xe050a80361861864,0x11114ea20828104,0x2a829229116c1a0,0x2aa5202a82a0c7e0,0x28a20c000c441878,0x108062e24400,0x1800938000a00a00,0x1001060e02c00,0x4108208620000000,0x3000008400049d02,0x4049800008f80314,0x204a00800000000,0x418781060e02c000,0x1082480002802800,0x1800004a0c00c09,0x6028582191210c,0x511428910603310,0xa840c05033186186]:=by decide +kernel
+theorem a6:Q 96 [0x20928a28158140,0x822824a2aa22a141,0x2560455812502814,0x482814ea47105148,0x41e9248450202a40,0x505128048101d028,0x275105d249103d24,0xa004070032001106,0x560c8a108c88c883,0x3900198cc00bf803,0x3547fe06cc012410,0x2107be23b241f789,0x6907ee2483bf885,0x9249249248041f78,0x14080820f9d0080,0xa07ae83a000ff800,0x78e00000004020f9,0xca6101197641a464,0x4910a04919924924,0x24805a101079f1d,0x1207dc49077f10a0,0x4924164920120f7d,0xf5d916b23cf48a6,0xd2b514d82ec1a5b0,0x8b51a1a6d0125b08,0xd5e5b6c55bae825d,0x929623a1079d107,0x46888078f041041d,0xf816066428da9b11,0x182a2cc9243068f2,0x1305921902ef058c,0xc90586683b711105,0x1441041041459046,0x31100b96c463a8b2,0xad48a04149144418,0xab0413508b209823,0xb1188c562aac4e33,0x199a2b2104c92592,0x492488a2462ac4d0,0x42540944a2816315,0x504102c128168a03,0x8f0884456007fc0c,0x46c0000130012202,0x41d7a1206641d388,0x249073f009248885,0x632098098204472e,0x20260e1e231139c8,0x1f79a4341324d21b,0x1592491504105904,0x94df28a28140a1cb,0x8291249508281528,0x2ca5514dab8474c8,0x37d758171a841649,0x56828820a4924087]:=by decide +kernel
+theorem a7:Q 112 [0x20020a,0x4024910006015005,0x150008dc0005007,0x20039c014005ba50,0x2478e4121c0a,0x10410caf8e40a9c7,0x208631cc31c4da14,0x1c823f81411dc72,0xc6631178176628d,0x9848140a40048604,0x621202828908140a,0xba3a20a492490008,0x88ab5105040a048d,0xe28282238f450237,0x8040430219090150,0x815ca4ea6414924,0x8290401010c0240,0x5051202408e1d115,0x24810520410402a8,0x212291901550b60d,0x1540294217c0514,0x4148204640e29023,0x204104140e20820a,0x2911eb80082c1408,0x4e01451050006204,0x2278510233822f88,0x87e0018022b8000,0x904b02084113b90,0x8204474104481e78,0x55c43740a04020f,0x8000c11248191461,0x13c410c10c1088e2,0x229b88c32d841441,0x12430c8197863924,0x30845e46dcd19903,0x2cc80af249541643,0xf2713886e4a6c96d,0xdf5f1389c9c30caa,0xca4e0c798d5d814e,0x910bc84e31448410,0x20fa0836e108ba64,0x430a08271856d845,0xa36f18fd0d0c1910,0xa2400c3818004f80,0x40050412200,0x87c000500601500,0x6cc0140540012041,0x864484320821912,0x10448a58c0aa8148,0x60db000186449206]:=by decide +kernel
+theorem a8:Q 128 [0x210018006800,0x14c23420305a8824,0x52c400d86dc83401,0xc063499e000021,0x905864208aa8a0a0,0x4ac0015180149000,0x100080420263c900,0x150012dc0005015,0x8400d0060001,0x685a8468410a20c1,0xc41220681b003614,0x49045049051450,0x28140a2a822a2451,0x4125138115604940,0xa24b828904940929,0xd489cc145214ba49,0x8000829208097e0,0x8400012dc001056,0xa8142a0000002a,0x2420028aa1441241,0x80a30540c0601080,0x9180a30002180,0xc89084115449bea1,0x540051e050a80360,0x28c32104a0000d02,0x8010c89086420d15,0xd135121460c8002a,0x30c0524608680018,0xd000080082104514,0x140000000a480000,0x2113c04080f01,0x2bc091018004a700,0xa00000002100c06,0x480301400860484,0x322441a2aa2250a3,0x840c050a8c30c34,0xd000101041840,0xca003200030049f0,0x123c00a80000001,0xa000422384092f04,0x1a48008fc0028002,0xa0024380280a8000,0x4200060480301400,0x860484322441a2aa,0x2850a30840c0500b,0x1861864a00a82400,0x2a050036c908b82,0x42080a9c6a8ffc2b,0x1512484a14322118,0x2a34202a30198c15]:=by decide +kernel
+theorem a9:Q 144 [0x10d,0x1200c0500218,0x432244115511285,0x21030142a300292,0x30c0881046816084,0x6f40f2814282a0f9,0xd4b2552546c15452,0x4552940b8a154020,0x1040404d7106280,0x1080300930000a80,0x420940001a0500,0x2191210c84510146,0xc8002a30c052460,0x492ae389389c4b24,0xb2ce2712cb32ab29,0x38670abb40040000,0x80820650000140c0,0xc000108024c1221,0x6432194104,0x158c89244300d788,0x4120069c0c02104a,0xc09180028010c0,0x9190c8452c554485,0x1806bc00cf80a8d8,0x1230c00000010010,0x8244004980280300,0x127000140540010d,0xd04800043008,0x6448822aa2260a00,0x47c0028546005246,0x190800181200c050,0x2181210c891068a,0xa889428c057e0014,0x2a30c30c84000c09,0x30c05002181210c,0x891068aa889428c0,0x56e00142a30c30c8,0x4000c09006028010,0xc090864488345544,0x4a1461080050a8c3,0xd86190825006048,0x301400860484322,0x441a2aa2250a3015,0x780050a8c30c3210,0x4a00c09006028010,0xc090864488345544,0x4a1460db000a1518,0x6029230c84000c09,0x6028010c090864,0x4883455444a14610,0x80050a8c30149186]:=by decide +kernel
+theorem a10:Q 160 [0x10801a00068c04,0x98182068c008203,0x63310068068c0d00,0x1a30000180002080,0x8410149c4880c00,0xbdc0005015030051,0xf000140540010800,0xc30240180a004302,0x4219122145c68aa8,0x89428c0a1e00142a,0x30c30c8412803027,0x7200c6933c0a0043,0x2242191220d15d84,0x75112851836c0028,0x546180a48c321000,0x30240180a0043024,0x2191220d15511285,0x180bbc0028546180,0xa48c300000004004,0x80807de244000060,0xa0e000280a80021,0xa0001a0900602e14,0x86010c89114554,0x44c14017380050a8,0xc00a48c320920502,0x2192181188480a0,0xa24040ae52028287,0x5e88292492504104,0x80108ce23a241a4,0x1d3a9213fe214483,0x99073f248ac02c92,0x4920000002002122,0x31009ce00028,0x4df00042000135c,0x6200263814004af4,0x8be39080a882e20,0xe613de484ef428c4,0xb1c00280838e403,0xfc0a018e00000012,0x10404e7000000006,0x108244,0xa0000008401,0x260900004b70004d,0x8c4129d041103c2b,0x74e24910c442306,0x4684018000bf0000,0x8008290488003,0xc80280a8000000,0x3dc0140000080422,0x10137c0000006000]:=by decide +kernel
+theorem a11:Q 176 [0x4020968b404e4,0x9049023648628242,0xbb890ade8400000d,0xd1a7cc0080068c,0x20914a0d8c8001a0,0xd068068c0d024105,0xa2090412050c06c8,0x5679248840007d80,0x31b2d08b61000d02,0x910855f00d031a0,0x1a6fa00c2012056c,0x16c024501b243109,0x242abc9248637441,0x58d042af88207590,0xcc65d74331d821b1,0x99a430c70986c90a,0xaf2192153e491080,0x1a00000d2d030400,0x34082442153c0340,0x18210000d1800204,0xc0068c0d40080d90,0x8863881a0d068001,0xa303402010510002,0x8023220b20028a20,0xa2882e8208006010,0x20040a8e83a00006,0x60000d0301030209,0x2040d10474491130,0x691902492332490a,0x7f22222a341a0820,0x4494598aa2e888c1,0xd8ccd1592c26466,0x6925924922100346,0x300047432301980,0x8006c64429f8910c,0xd06834600d00020,0x14510014ca230230,0x28000a20a2134410,0x4003048100205370,0x9a00006806800034,0x824010344104852,0xf889834880924924]:=by decide +kernel
+theorem a12:Q 192 [0x1d104818d0bd,0xe208232ebac865d0,0xcc7608cc661b242f,0x3c9348618e1b215d,0xe18e4808820528ca,0x508494109858115a,0x456828a58aad144,0x6c8542b7c8a5594a,0xa0902068823a2440,0x49233248888a8d15,0x1a2a20811651662a,0x8b2e888c10d8ccd1,0x592c261b199a2b25,0x86c8ac921395c6fb,0xb6d99659d89d8d67,0x2b2938df4d376020,0x1004dd01392406c9,0x890bbe242ebc0a5,0x92488406818d00d0,0xfb10261944895808,0x6c81885b712206,0x834df46068346375,0x63006802010d8000,0xe82c809a25c79243,0x258e480d8a5114a2,0x22e780a592481301,0x3451740ad10c84c0,0xcc009c003a884d1b,0x427f344260dab2c0,0x82104104154c8cb0,0x4564010802cb8000,0x3001209a12b4161,0x9fa104132e384c2c,0x1040260265bf013b,0x5003006805808400,0xd180000888351200,0x400869a21b10341a,0x6fa30341a0d00002,0x80206896809c501,0xb24924104081a23a,0x262036486036450,0x1b20364924813106,0x8216dc41004cb5e5,0xa72cf89630984c16,0x5e04e0858f37d92f,0xdfa42c3c869b242b,0xfc92490080041396,0x80984e0364860364,0x501b242bfc124924]:=by decide +kernel
+theorem a13:Q 208 [0x412,0x40d104744880924,0x90b1f22100346068,0xc0011d0c8c066304,0x36320d858f10d8,0x86068341a30341a3,0x4e571bb6d95158,0xcf627634b1f95f65,0x271a69bb2220cac1,0x2b0425115c55109,0x888c1158aabec361,0x99e68ac961ec921c,0x92492492400429a7,0x604ed442701b2036,0x432fc5218be48657,0x424924327c921049,0x41241c8a28140a0,0x514494c828164940,0xa2aa2aa341656059,0x2626b024a7590510,0x4b60a49248a31510,0x657d820811459b4c,0x8e0145904490c964,0x86cbecd1986c8649,0x2409a413b45aaab5,0x976d44c8e01098b6,0x36db5374356cb6d,0x31fa1684e04c26cc,0x642004845506445,0x4410028800da0000,0x183c001d65d64f6e,0xbaeba2b09ba8baeb,0x2cc4dd75965d09da,0x8daeb2cbaeb2e84e,0xd455b51b51b51099,0x81d14ddb6da08820,0x414a14a34941a184,0xa0b02ca8a284a96,0x2aa48aa3632942b2,0x96082096831b875d,0x96809c8ac90c8ac9,0x4364821b2492d10,0x68218bc4105a6273,0xf985c5acdb68307,0xc09981e08cabec86,0xe90bff21a6c9242b,0xfc920853825b6821,0xd8a41141217bd48a,0x2a11b240c4044102,0x84941b420505811,0x5a8a28a488d85f74,0x96528220810410c0,0x96c1b42053682341,0x5148549142f3a4b2]:=by decide +kernel
+theorem a14:Q 224 [0x8028e8,0x357891d12482410d,0x92451a71d0232861,0x1910400495040159,0x40000010085340d,0x11d0eba245049249,0x24921cbdd1068208,0x6e70e9b3cd7e6a71,0x2c6ebae9c9e3b04d,0x219be4364862f924,0x38fc871791d021c3,0xd0c22a208008aa10,0x1590400000104110,0x34411d8707120d24,0x31012490c921bfe4,0x8d374086f7434021,0xbbc0908080901590,0x4000001214f0ae21,0x4cdcf0440d104024,0x526ce22409249248,0xe810dbe8680436b8,0x8020202b20800062,0x590702c839,0x9f5d051b3c140a05,0xd65d65320b391a09,0x9dd1a0e7557594c8,0x2cb3eac0b8d1a08c,0xc921baeab4c4f682,0x916bd2491b1d6753,0x21035fa08206a6d8,0x31ac1975d4c80984,0xd31b0061f0002d38,0x338d6e6afc69a9,0xf1b8dccb2ce34f9a,0x697371a3d964d31b,0x985cc709a6967cd3,0x4d351a1d02084104,0x10659f5064d41165,0xc275965064100840,0x4d800c1e000e80e,0x82e82e99fd10cbb2,0xc6eba082cbc00ba6,0x7745d04488276829,0x4c2660709c12040,0xd104764262024364,0x8cc97ef92163e496,0x88219bc4104d98d0,0xc76da1372d821a19,0x9242ffc90c963321,0x61e4561b199269b3]:=by decide +kernel
+theorem a15:Q 240 [0x1145948e45145,0x145d15a20a28a441,0x4822120eba8a0eba,0x1d55d44f3e1d00c7,0x43b0675d3d7809da,0x10cc270270190a4e,0xa0b62103d3a74f2e,0xe844e21041d0e9e3,0xc04ed401b8fa00cc,0xc30068c0010f4e0,0xc10040081e1ed40,0x68068068012,0x75218a4194b04925,0x90452077f0520821,0x92279f45145944f2,0xe8baeb20a20a20a2,0xc82eb2c828991c14,0xda20a2cb20bacb27,0x770518414590512e,0x382884c276a2c820,0xbaeba2b773aeba78,0xf7426133c39dfdd6,0x593bbbacbacb2eba,0xeb21376d75d65d64,0x27ad4dda63b49759,0x7427698fedb42613,0x2dfdb6951ca6e083,0x820b04320490490a,0xa641ab0cb0cb0456,0x4010803438000030,0x4045408aa00b8,0x20011876f008001d,0x9c00032111151a0d,0x410224a2ca2aa2e,0x888b304363334564,0xb099199a49649248,0x8a3151151a082088,0x82e2a892e8051044,0x963919564b2686cb,0xecd1926270d84c92,0x4893a862832b0413,0xae85832890820e8c,0xeb20276a006600c0,0x660d06808400d180,0x3011106a2400990,0x1b1510d341b2206,0x8341a0d068000344,0x3afa1843ab810e9e,0x208040860040564e,0x8200000004264853,0x751b1c3a20924924,0x3a3c920873f92474,0x412c0ac130ae1d64,0x2e40dd7447608ac,0x661b0e1f3439bcd9,0xc499243924924924]:=by decide +kernel
+theorem a16:Q 256 [0x8400d181a30,0xc623a311832090,0x8006c37783632244,0x30341a0d181a0d06,0x804e571bb6c3bca8,0xaf12713b1a7f7cac,0xa4e34d376272b8dd,0xb6ca8af1d89d8d87,0x2b2938d34dd8a67b,0x787a71068208214c,0xdcf0a70a65305310,0xd91f72486591f724,0x32c90cb7978fb922,0x100346068c003188,0xe8c460c8c1000d86,0xd706c64488606834,0x6346068346375601,0x395c6edb0ef2a2bc,0x7627634fdf95949c,0x69a6eaf6451832b0,0x41044416aba79f00,0xa20891557d92c722,0xb2590c86c8cc90c9,0x2484e57dc6edb655,0x9659c4ec6b395f65,0x271a69bb4021a214,0xc07513cbba8c9639,0x233208a583447e71,0x11f5c052c92490fb,0xe083251a0528c820,0xb38eee347532c86,0x502845632b4951b0,0x986c654964594aa5,0x592249571bb6d993,0x4fb26b389c49ace5,0x65271be9a6ec0830,0x91a041120f680248,0x24c4504482ca1158,0xaa364ab4254b1c26,0x332589545cf49128,0x9b5a4ed67b64f67d,0x73d927b65965919d,0xc1c94db2caa7cf26,0x15767635708f0b6c,0xe68a38a288add441,0x44145125115a2aa2,0xcbaca20b0722e306,0x547238a2ea20a20a,0x20ba0a20a2084ed4,0x4105d08ba7b77462,0x1d0ca2190ec003ae,0xa2e9f1dd05d06d04,0x2768289efc1009ed,0xc14410002802a544,0x600144146d441041]:=by decide +kernel
+theorem a17:Q 272 [0x111,0x5a39165145115ba8,0x828828a22b57d459,0x75944160e44560ca,0x8e4416aa2ea276f0,0x511582882e828828,0x8213b510418028e8,0x91d1249201349144,0x7c744818d044038,0x82075900b96375d0,0x7678ec1158ccd218,0x81784cd249242efc,0x922222a341a08a88,0x21288ae2a884c445,0x9822b1586c864b09,0x922b2490baf24884,0xdc00000850651c,0xc00841240820aa40,0x782542000214e075,0xd751924644880780,0xd9206240a5924924,0x20e0702482882811,0x5a05605155165126,0xfa0e581cb039144f,0x8e89c414092814e9,0xc9d22082922da4a0,0x8214d08ebae890e8,0xe244241a49249126,0xe89031a322082075,0x90cc65d74476086c,0x666865f86384cd24,0x32bc924922100346,0x303407d88130c8c,0x6601a8006c32f88,0x71f10c9f1034df41,0xa0d0683700680108,0x34c0d8080803019,0x1212421c5c689310,0x6000c060693a1c6e,0x51f6db1f7cf7f8ed,0xb12ac38e5fa1dab3,0x4d371a8883454682,0x822a8c55115ba22,0x3048ac924361c3e6,0x8ac961324921395c,0x6edb6545633d89d8,0xd383e565271a69bb,0x2100346068c00102,0x619180cc608006c8,0x41b0dfe24430341a,0xd181a0d180272b8,0xddb6cab8c67b13b1,0xa7ffcaca4e34d376]:=by decide +kernel
+theorem a18:Q 288 [0x8048200564,0x34604910cf249248,0x4a420b1292092208,0x2011a1a11c575248,0x2250292202085708,0x4528485f00a482c9,0x282001096842b880,0xd9211220fc412490,0x905924808928d02,0x820282c8d286820,0x5046c850a6a8a489,0x24854088340a5082,0x28284f1108e8128,0x14095107ea137d8a,0x5d16354524596594,0x241002b20049107,0xf2492444c420b128,0x2492221144181050,0x504128a251090228,0x20da9d4ea4822524,0x4209452a00148370,0x8482c9429082400,0xac20024924105915,0x889890904888ad1c,0x8a2ca2ca2ea20a20,0xa28928b2eb28b20e,0x4590654722ca2ea2,0xa20a20ba0a35b05,0x104276a2082b2c08,0x38219041024ac154,0xc8cb03560eac8021,0xc8000186002222,0xa32b15195f608208,0xaa22b8aa22b74446,0x86c3abcd1592c26,0x1b105f34564b2124,0x8724921395de9bb6,0xd9515e24e2763504,0xf9594921e34d3764,0x20068c6834637d00,0x18c3ae8c560ca242,0x1b0e9e0d8c8910,0xc0d0683460683463,0x75601395c6ef76c3,0xbc2b15e24e276350,0x3f95949c69a6eaf6]:=by decide +kernel
+theorem a19:Q 304 [0x1108a22a3094,0x4328246045109144,0x1a18a08a8a490448,0x292210b4243452a0,0x916e9249429410a6,0x2005610484c90c92,0x4802922524740863,0x4340232201009034,0x222bc000ac820001,0x8800002088af10a6,0x8a71002b20409222,0x7e4924420b141209,0x24b44b53625a8a78,0xac20024802820b2,0x2a94120820281041,0x92082282b02b00,0x5028020648980930,0x1855a8140cb52309,0x4085918a82110402,0x82b2c0ac10c8219,0xa19581a9b60d581,0xab0b522402322420,0x301402c0c30c30d0,0x220800201447a47,0x47689031a0889f10,0x402dacb6d12e1990,0xdb686dc447c03390,0xef6430531c92219e,0x49107f2416412088,0x87881a208ec43fc1,0xa41a486444812490,0xc924864924104100,0x2b08242648649245,0x244a4905aea372f1,0x6db5190830506db4,0x1ed180a8282edaed,0xb6a1bd1d18a13d1a,0x44509a09a222a341,0x4100a892198aa36,0x888c10d90c165924,0x924920b111068208,0x201621dc220b46d1,0x11437c07b8aabec9,0x10cf0dd20b2c9058,0x6c92416410082d00,0xdb068c48ac90c910,0xcf208a482c914804]:=by decide +kernel
+theorem a20:Q 320 [0x8881,0x58209a8161201715,0x4521e22304562b0d,0x89179a2b2502e924,0x924920b2010a6108,0x907b5102444fc06c,0x9088249201249248,0x6020c24667d81041,0x889299081468662,0xb155a32cfab4251a,0x19ca288779124924,0x87a483da2d54548b,0x2eda8a6c02810cdb,0x696c22d16cb6d01,0xaf2871571915101,0x10450623fd10ca31,0x5469605828051444,0x80a447a45036a286,0xf485101041141041,0x4105904656a4402,0xd029100b56a05205,0x204110204a083605,0x591a72d040a08d8,0x9b46c85692a340b9,0x452449242a80281d,0x1123dc0914364477,0xc8228a4915804044,0x1a581041b02828e7,0x111be812502812a2,0x27d68b1aa292252a,0x52ef5640820b20e6,0x7d74148e70502817,0x5975024e40a34125,0x1aeb29905967d581,0x71a341272755b682,0x9213d24ae8e3968a,0x37c57416510ca0ad,0x81d44204146d0686,0xad423a4282002082,0x2820de1c11a5a810,0x4828500820848148,0x8f05120a5a305204,0x9cae376dbdcaa35d,0x19fb13b1a887caca,0x490f1a69babdbd04,0x28828d704004604,0x1191059400051045,0x60a20a6d106d0536,0x8820820800608233,0xc020043108c71681,0x9a000198000c022f,0xc0068001395c6edb,0x654578ec4ec6a1ff,0x2b29243c69a6eaf6]:=by decide +kernel
+theorem a21:Q 336 [0x44228a20a22,0xa3094402d184a282,0x45414104a2885114,0xa28828f70514ea7,0x454511151a08208a,0x8161201715452be2,0x230518c562b0d88e,0xf9a2b05964920b21,0x920b2182c5608241,0x220024264477c9,0x24922820b22a8482,0x48840063400698e2,0x5bc253c044840088,0xaf1048a5180341a0,0x1a01a6eac0352b52,0xce128e82242085a1,0x6a320d831a429a2d,0x4538b414ca686000,0x6f10036006c17130,0x11008a8c2510ca09,0x181144245106d051,0x151151445691c8a2,0x8a2ea20a28828a45,0x2de8a28a41109075,0xd452de9674120022,0x8df06d49d44228a2,0x9674604122a0a082,0x4240822a29d4ea45,0x208900a48842d090,0xd14a102924fd2492,0x8524ea4194832960,0x9048253d259248a4,0x126e0a4104328884,0xafc892ae01112494,0xf0904a3829220a08,0x241c2114a124bc02,0x912824164924904a,0x3a0894884128a500,0xa492700a0920b252,0x8493f49ba6c24bd2,0x4e2bae836e460014,0x74996c2edaeda8c7,0x45ba8ad10555c555,0xa15685f0ab1506f7,0x3f48f888822828a2,0x83094402e236888,0xc7432ad48a051485]:=by decide +kernel
+theorem a22:Q 352 [0x829020840,0xa93c105039da5204,0x1681517823020188,0x50041a450f820172,0x20200402291c08a,0x3f11051bc0a2f080,0xc000050000142e02,0x81c0000090010402,0x513baea87c0c00a0,0x14000320285c009,0x2084104321420a0,0xf432c1642e088041,0x6811811405038030,0x6764c0186c28c320,0x89df080002213f,0xe040004d78013ee0,0x1804f7809020921,0x582082190485c11,0x82d023022e1404,0xe780306764c0186c,0x9e745189df103304,0x10445988b31d6414,0x623232cc89bf9198,0x627232ca75e419c6,0x6192448104208209,0xcf4106dc29c741b6,0xca090ac8b5b60140,0x80400136e306d809,0x8f0900242844df80,0x800514408001804c,0x3809b700009a7012,0x75d0934284d7a242,0x8202b2850cb3134,0xc841065d1432eb21,0x568da30146098718,0xcc609a700924562,0xb4cf9389c4b24b31,0x3671389659ce3253,0x7867932fb2408210,0x4321422420864321,0x4224220105a24115,0x1208098f18261c01,0x8618228a45109246,0x946020ba15704310,0xa88c8810156032d0,0x7b46d80828104109,0x20728922156084bf,0xc4280408a18a2208,0x29b80a48a2314284,0x1041016108209945,0x5428b4f611051180,0xa00cc00111068a8d,0x41045518aa22b74,0x446092492c861b12,0xef34564b21264924]:=by decide +kernel
+theorem a23:Q 368 [0x1145244,0x24565e8a291a422a,0xa34a20da8ac9d11a,0xd024428020560b68,0x3da32222a2020040,0x22c7c0908882c5e2,0xb0fb42030000140,0xcc009b7000a1d,0x7510e85127647518,0x218850ebac8558b4,0x191154bda9223148,0x5746282453aeba8b,0xa2b4eabbdd093a03,0xaeab5d58f72f0404,0x551f72f49d742142,0x8202c211cc20820,0xeac1f157f855fa36,0x80000af700f602bb,0xc0080010082b9c25,0x67aadc3a19000a06,0x500053f8019000,0x75d755beebaeab5d,0xd7559eea2ebacbac,0xbaeb2e8acaadd45d,0x7596486ea2ab53ba,0x36a97dd35975155a,0x2aa7b5155a369ed1,0x513ba958e8855faa,0xdd251255a043310a,0x156ab53b8760962a,0xc054f80467222ab5,0x5a87d104221d4555,0xf004424715114554,0xea9fb5151021608b,0x2a6f44045901165d,0x572f445a944ad821,0x88516daa5f0ec96d,0xa883222a67b5254b,0xaa3c2a1d0414fe82,0x834d32056984e30,0x82ad4ee1055a9bd4,0xce066ce4c00c819e,0xcc050ba56dcbc,0x1ed04284104214c8,0x16108226db54be10,0xa1568da056450032,0xa36004021b0074,0x286a2ebb2466451f,0xc8203622d888b622,0x52b892283e4922cb,0x20841041024ac15,0x4c8d8220105a0420,0x146e00000180003b,0x4a348b545e122144,0xe8c80820a0410814,0xda07020bb4a05022,0xd046885524741901]:=by decide +kernel
+theorem a24:Q 384 [0x1,0xcb000804850a4415,0x8820143187f08000,0x168e00a0054380,0xbc7404022edc0,0x8ba71105dfc0b6f0,0x10000a00014fe004,0xe78000a584300045,0xd7a08014b1000168,0xe00a00000cc009cf,0x20c846869812e,0xdc20975e058482cc,0x34ab50281580b159,0xa3642cc4d686382,0xb3228b1f82c69a4a,0x475098d38eb2c9a6,0xebb05620662e9c41,0x47598eb31d0984e,0x9198c98f2721b19,0x9366b9f5cbc69c32,0x28fe32639225c7a0,0x410820820832cc4d,0x64d4128dc334875,0x900a042003219016,0x2e036c000201d022,0xe1d06445bf88828d,0xc40b674000b3f000,0xb0f0000ebbcb4b7,0x75b7d2c2b5b69d65,0xd4eb36bacd34a759,0xa56cf68d6da13710,0xab4f82196c55daa7,0x7517da1b722aee7e,0xb5f5aba0426a05a7,0xa001814de1000028,0x84c116848c533829,0x36a9451082082d1d,0xa194c84db393548,0x8532294b3f42b211,0x168288c88a000050,0xca6f2600c05182cd,0xc106123408208910,0x904948aa8140a115,0x8aa3632b484989c8,0x4952192485250a44,0xa251462a20cad304,0x10228b8e234ab4cb,0x4146091992c90d2d,0xdf3e68cc8559226f,0xe436001280455064,0x454402028a200000,0x58b8000095b72f08,0x2242085b503db313,0x43328202ab6da2d5,0x938d1842800507b0,0x161e0601145148a2,0x1224a45945145171,0xa34a20a22d4426e2,0x141925a8a97d1911]:=by decide +kernel
+theorem a25:Q 400 [0x89,0x599a410420820812,0xb2cd2154c8c9967,0x4e32250ac844028,0x1463428002cbc064,0xc801145148848b,0x3d22ca288ad1451,0x15a2ea3010b67088,0x400225a8ac9d188a,0x5000000180e05899,0x10a84420242b2209,0x20d0500002866121,0x80301460bff05020,0xa08115a059041059,0x4ea4416502010e80,0x4201004020820820,0x8408ad038105da50,0x281041070b402010,0x4688552474190104,0x1581072081190208,0x34820a581052f9d0,0x20bb4a0412502b77,0x410158e81448008,0x1d5480bf7097de1,0x57f1100828140e04,0x2057be08281ced29,0x20b40adbc0310a0,0x11069156e0820160,0xc04104140e0415f3,0x820829240114b008,0x2344280a40458ab0,0x4100b90142b59b74,0x8208417be8208120,0xc2cd2155483526d9,0xc98cb21e85645a01,0x40a350a000050029,0x3c4a050010414082,0x1037c740e0412d82,0xeba9020b882d9c11,0x810804268c110104,0x9049049051050281,0x44822824824a22b4,0x6954824ac092915e,0xba0579e81251208a,0x96ae910454555e92,0x250a854482082882,0xbd70402082096c1a,0x4140a4082d69e0c8,0x3110554e083203,0xa0a4802979e824,0x13a425820965a7a5,0x1454f8090c924328,0x145d045a123152e,0x801001de5af1e96,0xa2e82b77442a3c1]:=by decide +kernel
+theorem a26:Q 416 [0x5960412420b04320,0x4ac15548c6d2b0cb,0xd8220105a042017,0x7e000ae7006180c0,0xe051072072041051,0x4502810452522c17,0x40af9d024a24154b,0x48828a48949128a3,0x6560820888ad562,0xfc4558e828c122aa,0xd32315e4564b2190,0xd91990ab244efc91,0xd80434474286bb1d,0x90c8ba7924320111,0x6e0d1313c44c4712,0x492480830b63408b,0x632084241653ab02,0xca0508ac65685b4c,0xe8cc3632a16e4591,0x6d32634eba652249,0x15e376db32ce6713,0x89359d5b31a75d9c,0x6df3cd376041848d,0x208907b40124125,0x22aa05120b284562,0xa8d85b5a12a2e7e1,0x319912a94ae92251,0x2cdaed67b64f6c47,0x3d927b659659c993,0x7072536cb2ab0fc9,0x855d9ae5d586fbe3,0x30412420b0432048,0x24855520d5865865,0x8220105a0420171e,0x18001080454,0x8aa14c0204430dc,0x617800064045,0x18a88a8d04104445,0x7154698e828c122d,0xfe465592c9a1a5bb,0xe7cd192627345649,0x2445220848929165,0x145165145d741442,0x21d0884002114514,0x5144144244948d28,0xa28a22b469441441,0x45105844309c2303,0x1e2141923a8ab7d,0x191145154a2882d0,0x5100b48a28d28a2,0xc1f4510582e91451,0x44568d28828addd1,0x1075156ba2022c1,0xf003b4ba8adbc5a1,0x5a159f1115145148,0xe45160ba28a49108,0x8a58460603c42800,0xc888a8c651651911]:=by decide +kernel
+theorem a27:Q 432 [0x18000,0x8d2708343e08349,0x66380050005400,0xd2f0050150000100,0x50202180480a0a24,0x481677a22a49249,0x2481042089dc8432,0x8349d041121a0e0,0x157347d028101a2e,0x301b0d8124114,0x105145028140a2a8,0x22a2451412513811,0x5604940a68782890,0x4940929d489cc145,0x265fa4940040808d,0x78e89196e248cff,0x885024920b249249,0x22220260260822a1,0x167b88098cef88c4,0x4e7232de2ba43613,0x24d21b159248aaa0,0x580002104900,0xc00140140c001800,0x84001200019ce,0xcdf66bb33c066,0x3a08265f88cb7124,0x9061df0182a032bc,0x618005d91e000000,0x80414924900c0014,0x5406578000c0000,0x180082920819,0x4e001980000c9f00,0x64ba10000120000,0x430082104551a94,0x191e000361b2cb0,0x208432081a812990,0xaa646586583a0165,0x2100c8000180c02,0x28a20a28a21224a4,0x69088ad234a288ad,0x1a510510885fba46,0x643c428442fbc14,0x60560163a8ac1d19,0x1140b54a28841040,0x16850c7f54805aac,0x5f548a530dc4a816,0x110c770510c6f428,0x14620b57f8013,0xfe05028058010020,0x121429118ae220c2,0xf802fdc2000018ce,0xa000af70027dc0,0x9021049da50a500,0x5121307c15924a2f,0x1e2bbd2485491292]:=by decide +kernel
+theorem a28:Q 448 [0x40,0x409008000000145,0x30b6e1ade050ddf0,0x2a49128208028208,0x94904050a4704b5e,0x1bae050cdf028400,0x4004800000042a2,0xd3a6cbc6e7a15335,0xd0a0821121025040,0x1240281408005ac0,0x270b8b3edc76d,0xf8a2e667e1400100,0x36dc0a147eac,0x61ace050cc702a40,0x94014920286d7a51,0xb82cb8e40a054802,0x8168200900010551,0x7d31b4f107f058cb,0x7828410250400000,0x514c2c786c3814,0x367c0a00000a2997,0xef0d7f028c3b8140,0x4d9700041b1e2,0x440361c00d7f0000,0x3003001aee840006,0xb780001400d67407,0x21015357c4924885,0x12ca006a78546630,0xc460d5741204a408,0x120120000514c2,0xbf86a781432bc0a0,0x2c000a4920028,0x60000000005800,0x1492403000002818,0x60000e0000040,0x210351e48000034f,0xc00d370050150000,0x1080000900008601,0xc8910455444c140,0x67380050a8c06c36]:=by decide +kernel
+theorem a29:Q 464 [0x84128,0x1802701863400860,0x10c89104554449be,0xa1406ef80050a8c0,0x6c30c30490480000,0x2400000db702852b,0xc2e78140a1a5e01c,0xe1200008008d0dc0,0xe100000300280001,0x404a000000602801,0xc0244e1045541a0,0xa036bc00286401b0,0xd8001d0000000488,0x2a25c782c16349e3,0x8be0a0a08204a092,0x40a4480400002c00,0x617532b8fc51734,0x7f0a920480820901,0x45285f2df871b814,0x345c0a9020843208,0x1a850838bd058218,0xd0e2740a050cd0a0,0x2c6c3009d400,0xb4b87d0ae2b41dc4,0xe28804025a1c3e00,0x122b245249241348,0xe17904d040441a04,0x1052816094341028,0x504951446c82caa2,0x9058aa4a1954b2a0,0x4904200a04829108,0x54a4f4e0f0509e85,0x4cf7428208ae07a5,0xbfe847159de28220,0xd02942080b068dff,0x4016814282a264d8,0x8d9059545245564c,0xaca50000000106fb,0xc914015000005000,0x1406f38000000002,0xdef904480540128,0x1801400000de7]:=by decide +kernel
+theorem a30:Q 480 [0x20804080400000,0x1418de3b9c0,0xa05016f028000002,0x820843209101280,0x300a812800000002,0x1090250208001200,0x1dbe0514c317873,0xb8143b5c0a9244a0,0x8200a00a39844a40,0x9090142c7c131387,0x67814057c0a10001,0x12000000021518,0x7d3a3e3b1d0a82ae,0x8504108908128200,0x928100a04002d603,0xafc0009c2e30bbad,0xdd5e28b829f85481,0x28205028a480a1d4,0xe962e0c1e3902815,0x2208281178745028,0xe60847c6082854e9,0xf4b0fd1981d39bd0,0xa828e900502d25e3,0x9000105b698e97,0x886782c09bc14000,0x4e8f002083a1c48,0x806d800660000600,0x60039fd08000e770,0x2801b680e4273,0x7815399e41248851,0x2b2060c80d4f02f2,0x3072f8000002082a,0x224000036c000000,0x318482480000000,0xa298e570286a3807,0xf815041000120002,0x8a6177c393c0a1a7,0xe050104800480001,0x4530bae0502869b8,0x7b8282082089480,0x290040000000030b,0xa995c8e28b81df85]:=by decide +kernel
+theorem a31:Q 496 [0x90,0x25000024014530cb,0xe1e7e0501af02a09,0x20024000014530c,0xae1e6e0501a70280,0x92090001200003b7,0xc014530c9e050287,0x9780cfc000020402,0xa49245501800280,0xa80ed70001400001,0x4028208208240a40,0x1158000000185d4a,0xaf27145dce140029,0x600000048020a899,0x1e0b0581978f0f82,0x8482052040000000,0x14531e3e050280c7,0x8152409410210242,0x901453698fc3c5c,0xa030e0509013a60,0x48508f0f01080db6,0xc09aa80005001600,0x50000050000020,0x2242480200014054,0x7538000840012a6,0xdb97841121041320,0x66ca19048566db45,0xaeff0ab168005033,0x1d3e0518044400b,0x820822a05822a8da,0x2230545992492c82,0xab249155649a34e2,0xaaa0480910090060,0x10a965e9e0f10ee8,0x55ca15228a201046,0x28a28b60807c608a,0x2daeffb564f6bbde,0xd4378a2e8f944400,0xb82082016005a2e3,0x46d11177bc144555,0x9249641559268ac9,0x23bbe68a88048003,0x6c1a30a48641228a,0x82c8ac884164904]:=by decide +kernel
+theorem a32:Q 512 [0x83f9e000000,0x10a00202a661b8b,0x8824909828000561,0xb08c0c6840000,0xfdf0000001084011,0x8800000000250010,0x87eb800420210864,0x209986e2e2422491,0xa191081b37e7bf1,0xc0ce101ace056403,0x1a01206041f7e802,0x39405053d7c20404,0xa7d7820a4939bd2,0x49240bedc1141641,0xc5d75028140baa82,0x2a64504958115605,0xebe990594cb37170,0x594330594a82faf4,0xea55a36a49248400,0x7d3800423180428,0x642104922a9a619,0x8400e670338406af,0x86590a831be7f187,0x18717cbe2ae2cb2c,0xdc5d919b2abe3d96,0x5569ab08cc66ac2a,0xb7be4023e1e08028,0xf7f48c564914d128,0x48648048645218d,0xd03dde012042096,0xc844124262164924,0x9249240000004103,0x1c8f6f5220000c80,0xe5f0001880d57000,0x850800003d9c0a00,0xc68002a7af8420,0x909d9fa85863800c,0x15021180a0379c00,0x1041511200000,0x1b0e00003d5d08,0x181200c0500218,0x1210c891068aa889,0x428c1b3e06028546,0x186c30c84000c090,0x6028010c0908644,0x883455444a1460d9,0xf030142a30c30c0a,0x82082c421882900,0x4000000000514174,0xaaf4f1450dff228a,0x10482000000028a6,0x199c3d1c0a036e05]:=by decide +kernel
+theorem a33:Q 528 [0x200044d800,0x824c4106f88001,0xfbe0000500000002,0x5067010420be,0x20880000c00c0250,0x420083380036c0a1,0x4210410c0510c8a1,0x100ce1b8b8d900e8,0xf0338406cb816118,0x415d08024c620082,0xf802003314503340,0xcc20cc698824815,0xc855501d0e0363c,0x10415822400,0x330036c001afe00,0x6c380060018c0000,0x5057000424904f50,0xc0064000601cfe0,0xc035de00208e008,0x1f80008501420000,0x1fce902002310000,0x12400411d90,0xc904104909885924,0x9249100008440042,0x80a041205e020284,0x1d188000c0000000,0x2010844103,0x78800000c8000540,0x21000db00010a0,0x2800040508023100,0x800000082,0xf9710410a400000,0x28084102f,0x5003f5d05c8,0x4054fa7104813c91,0xa190039dc2b8810,0x1f02e23042001500,0x10a028002028401,0x1880000000000000,0x21017082a20807a,0x40000420000401c0,0xc03ffd011fee0,0x1fde0085014000,0x2080231000000000]:=by decide +kernel
+theorem a34:Q 544 [0x41082,0x8443d00540d2052,0x498178f000000883,0x8a2df7d72e63b198,0xdf8e28a63117a408,0x8149202887fa5c7,0x83438e40a054a000,0x43dc001b70810,0xa0938e1121114080,0x182a03a9c610810e,0xf49248120a000490,0x242490142e1c133f,0x8873814089c0a004,0x1000017870050b7f,0x9630fbf02810f815,0x248940a080282250,0x48e680a21ae099dc,0x437c0a042e050100,0x90d74108008538,0x80010cf00500074f,0x8006600863801218,0xa0904217e8140a49,0x140ab77a4427c0a,0x3fe054842fc140b,0x40100900082adbe9,0x9097889f82c85bc1,0x4140b08200b41044,0x8052398040000000,0x5800b1456dc2be1,0x44b8a2c21ef14505,0x8140f8c5853ad9,0xe11e88f143ce2da2,0x84fc1212e209081,0x6066436da19908f8,0x2dacc37179249077,0x90566491d2f15864,0x6d3c6599a18e1b8b,0xad7c041104941002,0x10e00000020ab57a,0x6221e3e1e0b03bf0,0x508204a080107f00,0x28a621fc3df,0xc0a03ae05010843a,0x81107f000020ab4,0xfa641de0b039f058,0x2882400ac2002492,0x4504164552824124]:=by decide +kernel
+theorem a35:Q 560 [0x1245208200a082,0x252489090142edc1,0x36788f381447dc0a,0xa08204a09129029,0xac0248000000048,0x4e17530c7bc5170,0x9ff0a9b68b608210,0x8f3a08645fa75342,0x86532194db10a659,0x6350df0298c5a01,0x40a25c7ea14001d9,0xe0500b01bae326c0,0xa3019820000111df,0x1200000010a,0x8d8ea3af238e8542,0x7742821000800000,0x42a35fa833c8dfa,0x15473d0aebb238e0,0xb7048df88238c465,0xd663b1d09bb6a6c4,0x95c663263a632cc8,0xec792191b9f0c724,0x4104a04a0803807,0x80502001807009,0x240270b8d6f0c,0x61c517099f0a0000,0x2236e0000000002,0x8357c8a38140a04b,0xe050412422420802,0x4804024a0400235e,0x1201385c6a78,0xbfc4fc517469f0a0,0x821601c204a08020,0x1408000ac0240009,0x9c2e8cfc316714,0x5c24fc2a28815a0b,0xe10411088ac220,0xa20016b00002d628,0xa49a7c98cbc31571,0x4514509024020820,0x900016b0000ebf02,0xa09a5e463e453e0,0xb048f050419082dc,0x31878145fc20a2ee,0xe38b7816320b30c5,0x9d5a8140ace38af8,0x16332150c8598aba,0x31c8a7c8a3ade0b1,0xa69371d42634e3ac,0xb26996cb71472de3,0x13f2dcacb7137897,0x96d965966565b3dc,0x49d965995bb9dd5e,0x6386572b6df98e23,0xec9ee10002000044,0x3c0142e9d58c3f5c,0xa222e0501048020,0x6db8142e7,0xd58c3f3c0a046e05]:=by decide +kernel
+theorem a36:Q 576 [0x21,0x40c0c02a0085360,0x81a00202a94b882,0x4909bfffa8500018,0x2a00c05184a3c208,0x46dd0400000000a2,0x9928710370281638,0x160000102c000108,0x24927f4000280000,0x122092110217e,0x41578f4c457c,0x817c16493e0a8144,0x1448210281041041,0x42a93ba5df827275,0xca150a1204804000,0x145324de204e051,0x25f0284020484000,0x4800076f814530e3,0xe203e05126702c02,0xc1c2c020a0824bf,0x2495d00050000000,0x84124f009000011f,0x9238023ef1cf8d38,0x1117410523f1216e,0x249246e86037203b,0x5c60048bc2090400,0x514c3878913,0x814049c0a1040941,0x14530e0e2,0x2e0502bf0284020,0x4a080000000a2992,0x1f100f02815b8142,0x812820002400000,0x514c37f88038144,0x85c0a02081282000,0x28a6483c3fdc,0xa055e0501048200,0x9000000a2986f,0x7120702815381404,0x10250400000028a6,0x1bbc3fbc0a23fe05]:=by decide +kernel
+theorem a37:Q 592 [0x28208128,0x245005215804083f,0x8000001385d4cb2e,0xf145c32fc2a10034,0x6365fe0d125ee,0x60822d9b2ef0841,0x4362940341a0d06,0x9a01a0d35148a212,0x88221114383442a2,0xc96a20c888200b4,0xcb7d16f2e71463e2,0x8281041590f0904c,0x310b40311310a0a,0x8899110410602884,0x510604122a0a0824,0x240a208a8ab55a8a,0x292089491082514a,0x80294b7c0282482c,0x9429001024008129,0x20012d700900120,0x28a61d7c4b3,0xc0a05fe050804094,0x10000000028a61d5,0xc411c0a05ee05010,0x81290200000000a,0x29874f103f028963,0x8144824b41584004,0x9245041645528241,0x408211df4100000,0x28a64afc41bc0,0xa05be05090240200,0x14530e8e1fbe0,0x512b702c00600081,0x475c0010924abd00,0x600000018005041,0x412431052008000,0xa2e1fe931c,0xa9c51462e2d71450,0x10480000048028a6,0x1cdc4a7c0a059e05]:=by decide +kernel
+theorem a38:Q 608 [0xba3,0x89c7ce1f960c082b,0x5414104974275028,0x197b82ea55b7fdd7,0x550ee7f37f040041,0x41064a25a9100b4,0x8504124119109029,0x2041d1a441041408,0x337744400b8a8160,0x8a882019c151262a,0xc103388c160b21b2,0x4964d159a2b24b24,0x8a8220d020a502a9,0x4412868214125033,0x77514429b0546c55,0x482c554b164ca52b,0xa9d08141d41d987b,0xa28a8cdbd1a5146b,0x8a28dff914504220,0xcdbc11004082c020,0xcc1d105400105a20,0x80082d4408303430,0x20160820a0717503,0x3470400416089b38,0x20142aa5233c5150,0xddd4d3d0b3674800,0x92169463cd7c51b7,0x8a2829038828a041,0x250333f001241042,0x408242050aa948bf,0x1455357436742a40,0x1534f433ee026104,0xb2133740a4340168,0xa016492485433a8,0x62820820862ecd1d,0x7408438188001cc,0x1455ebd2accbc51,0x46bfc8a289a3a284,0xcfc5a664e28d5e66,0xe28a0a0820820862,0xa401020fe00001c,0xc014505d2acc7c51,0x469fc8a282208104,0x172ccbd4a24a0cc,0x9c205022b9663e82,0x8a4a8d92c2655149,0x6498ba52a965450c,0x50409412284c3c14,0x2b08810870310000,0x91455e7d32cbfc5,0x16519f8a2cc3c022,0xcc1e997b8a337145]:=by decide +kernel
+theorem a39:Q 624 [0x1480167ef4,0xce9d1ee28ebc5090,0x5208000900082af,0xde993ef88ef82c1d,0x3c15041241004800,0x82afbe993e79,0x39f82c1cfc141410,0x4122802811580408,0x5f8000001385d4cb,0x397145d3dfc2a220,0x255809567bf04115,0xd519eb880993c788,0x828e3242de690d96,0x49a4365f649248aa,0x5108028e68120a2,0x3040a152f7d4f3c1,0x473a154f5d0a9020,0x84279e82103e9d4d,0xa01d83282659080,0xa631680502b1ed0a,0x503301c1e31c,0xc0a30198208a2cef,0xe99c78a38f141041,0x1676f4ce1d1be2cf,0x1c5e5a9dfceded09,0x2890745a28608d10,0xa04c1e455dae0706,0x49d7dcfe6fe08281,0x410920728802214,0xe08c082344280a40,0x4555c55820805c04,0x1101041041450301,0x195a9100b40a4282,0xb29204148820828,0x1056086350350cb0,0x2b0431b397416196,0x138f489008040000,0x58186c060148045,0x3a70129273e24504,0x5141059159208088,0x34b39781041b02c1,0xa4e1d022b40a1415,0x11b2546c82caa292,0x2a94aa5956408960,0xd020d84209cb4102,0x8504951446c82caa,0x2905893494b2aca5]:=by decide +kernel
+theorem a40:Q 640 [0x2,0x547f4ea145a686e2,0x8f5e8ce2d1fd3a80,0x2d342f4838b477a,0x2f8b46f5467a2fa6,0xf38e2b09d652b5d6,0x4232d746b45b286a,0xc4281337943565b1,0x56e2746d8abb9fd0,0x9c20080000001800,0x10a981ea8af11fe8,0x55ca151452288492,0x34a3010888538460,0xa27c42800c888b6a,0x2eff8ca2ca311444,0x45105145031100b8,0x8da222a0a0865204,0x14514514ea45140b,0xb3504254016816,0x8a0584288e820580,0x5a05805a34374110,0x80001631c400282e,0x2c4a238900942f,0xb510009248629249,0x24134904d250fc44,0x42b002e0820822a8,0xda2230545992492c,0x82ab249155649a34,0xe68ad0de85f68b55,0xb53b6a29b00848b2,0x496c33274ecb6d0,0x5d70f855a2cca189,0x957191407b9fd09d,0x1011441462a118aa,0x34b0a0a089ffa201,0x688881481051b517,0x7ba28a7522a83e85,0x4108208202a1432,0x2a2464c8ca7fe016,0x4320b29948100000,0x744141782503,0xc0b0410331975d14,0x32ab6447649a0b20,0xce4c5e4d1591a723,0xbbe68e179111002e,0x822a058208aa340,0x710513ff8aa32490,0x5960b2590c934564,0x8668e178ac901408,0x20a492885a010426,0xe214051432220820,0xa6e4041106960409,0x414a1b8272d040a1,0x41254511b10a6c15,0x4520b154964caca5]:=by decide +kernel
+theorem a41:Q 656 [0x144808000215535d,0x530ede855ca15209,0xc50492480a298e9,0x86e299e051c81520,0x4a0924901452fd30,0xbc1d9c7205028000,0x85222020a638080,0x210052fc0005015,0x4a00000000860,0x12270822aa0d0502,0x1ee00143200d8619,0x2800006028000430,0x1912112208aa250a,0xa010ef0285401860,0x32408210c82190a1,0x416086428a58050,0x2894280001402c0c,0x3618648104208219,0xa10432090b82201,0x5a046045c2810c7,0x60cec980369114,0x8a20a491808b4230,0x4310a00301562319,0xb644424014100000,0x41584f4ca5bc48b,0xc160fde0a888016a,0xc0ac104575822a8d,0x21c4460a295f2492,0x5905960b24934564,0x9a529e68a8282082,0x821882900400000,0x514174ab49f1,0x451f7f228a02147f,0x74085f8000020ac1,0xfa6511e0b07cf292,0xf05804a4b892d404,0xa3b8ae89216e2494,0x8f88502491592492,0x491280000004b8ea,0x60500b2c84488404,0x53188228b18d0a0,0xf0702854018c71,0x3028c090ea400169,0xa43a43c51efd1bc5]:=by decide +kernel
+theorem a42:Q 672 [0x7455bc0,0x10544f3f05,0x82c227ca73c15d00,0x3a0000002ace0120,0x82a279782c16557,0xe537e0a00401400a,0xab8000028a6551c0,0xa05043f028282058,0x412481408ac02000,0x48000001385d4cb5,0x3f145d54fc2b3aa8,0xf8da9fe371b99659,0xd1334b66b26b26bc,0x7cc709a6b8fcd34d,0x341005a527f537a8,0xb8a42f152552f050,0xa2d2937a878a4271,0x6a5e902400504024,0x514a4bcf1e2a0e0,0x5152702820844840,0x9410049008050200,0x2b000009009c2e3,0xbbc351f145c117c2,0xa5517a87842a0e82,0x1034284216505820,0x2a159168b66bf2e7,0xa192850c801e2e01,0x6c80e37180a30bef,0xa47c10410526c04e,0x8062511305a0100c,0x44c42c44104180a4,0x1023248150348504,0x104154ef0415034e,0xa042a33820858044,0x104100a0044d8129,0xce10020a7f8a7bc0,0x9aa8000000500160,0x12041a77841035,0xa10a6fa089c10c6,0x8a2f8072050cd0a0,0x2c0c321460eb,0xb29ce2066537c411,0xc623acc7598e84c2,0x76a6c48cc8f0f863,0x83391966419c31c1,0x9c8e2f8c98e44b40,0x48006006c0043008,0x6448822aa2250a04,0x3fc0028540186186]:=by decide +kernel
+theorem a43:Q 688 [0x24824d20,0x220e050c3f,0x87cf15bf0281411f,0xd2351442c1040172,0x840d410432142229,0x60a2092850001862,0xc051802d108a28,0x8302091505041212,0x411414ea75220ba,0x8b5a7a52de291be,0xb6e282e820824828,0x1040208285559f54,0xa27c742ae50a856d,0xc148008601202828,0x901202833c744275,0xaf05249249145101,0x4411064088b42306,0x8857510644520820,0x52201690a8a28d69,0xd14504914677e880,0xea20808d69d00000,0x10acf813b71684d8,0x400000005000c00a,0x248a21040168508,0x206a086428473088,0x9d7824a14181a200,0xc06601ec60280924,0x112822104a29420a,0xa6e014124164a108,0x3a80005a6b2e95f1,0x48cf4ff1524b142a,0xde9201555c241014,0x5358fac3814117c5,0x3dc0a9225240a090,0xaaae12012028a52,0xae7af157f02822b8,0x1502ea20d1fc1009,0x20d4bc0388210aa9,0x494f145557754ef4,0x2a40835770822704,0x31a10aafa086448a,0x3b8055d54f40a19a,0x2a4e00030191206]:=by decide +kernel
+theorem a44:Q 704 [0x9cae376deeca,0x8ae57b13b1b21fca,0xca4e34d376420006,0x480301400860484,0x322441a2aa2250a3,0x90b80050a8c30d8,0x6182081282000000,0x28a61ffc581c0a2,0xbfe0542000604803,0x140086048432244,0x1a2aa2250a30aff8,0x50a8c30c31395c,0x6edb0ef2ae319ec4,0xec6c83f2b2938d34,0xdd90825006048030,0x1400860484322441,0xa2aa2250a308ff80,0x50a8c30d8618040,0x204a080000000a29,0x87f715f7028af781,0x5082500604803014,0x860484322441a2,0xaa2250a30af78005,0xa8c30c302084162,0x10401556f4810310,0x900b600a282d,0x8bead79c51495fc8,0xa280020800000050,0xc5796315df028253,0x8140409082042156,0x7001200001200000,0xa189f0fce2bae050,0x49f02c000c008009,0x55f0a083492b9e80,0x88b800500054015c,0x70050150000ce571,0xb8dc6e559671a2b3,0x59659355793caa9a,0x69a69a6a50002518,0x80250280106dc219,0x80a898440cc5544,0x4a14322102502854,0x4a2502b230952802,0xa310000a81400db2,0x632e1908202a71aa,0x3ff0ac5449212850,0xc8844a15015180cc,0x60a84120400074c0,0x443c018814311e,0x1f5c0a05048f15c7]:=by decide +kernel
+theorem a45:Q 720 [0x84031a0031,0x88e8c406516c2084,0x937836322440d00d,0xd068c6eac0670a,0xf1b8dc6e659671a5,0xb35935934c66384d,0x34d34d3600000020,0xa081369000320000,0xc00005010804200,0x42050026d00101,0x53220924250a1900,0x3cdc2ac803014616,0x27420940009180c0,0x5002180c86448822,0xaa2260a0499c0797,0x8142a36030d86c84,0x12800138018d0021,0x80432244115514a6,0xfa0497c002854603,0x618642018d000363,0xa310314484109257,0x6c818820c029460,0x6ad28a0400002000,0x42492068012b700,0x140000c00001102,0x18e414a1b8256dd5,0x5dc205022b5292ea,0x2b2cf7d495126fb1,0x4927a9229521654a,0x5800020080420b0f,0xc91540014002c2e0,0x280a8000420068,0xc00b42d420930,0x16a2491c48a20680,0x69a3600004924105,0x1445681409281449,0x548608a891450494,0x4e44e14125028144,0x82814ea4710514a4,0x7e9248400634006a,0x4c03604c0cc04066,0x8908491b892c1ea5,0x101a063429460680,0x4e571bb6dbdae7d6,0xbf1d89c49b27fcae,0x571ba5f768001000,0x20a4960f4200006,0x4000095b8002104a,0x48c6800043019,0x1210822a8937d42a,0x8048bc0a15006c30]:=by decide +kernel
+theorem a46:Q 736 [0x2090400000,0x514c4bb8b5f814,0x141c0a9948a21608,0x200b42841555054d,0x7081685058444fdc,0x1446428000c19058,0x3014600b4445402,0xe08208a8162a0171,0x546b2e2230516b78,0xac564b27cf258ac1,0x559249a2b24d2d5f,0x58aa201a6c10411,0x5462a88add111824,0x92492cb27c962b21,0x5487249204310000,0xc001431fe5a3c5,0xa9c0a39028410400,0x28a659fc0a39,0x169f028480290400,0x18800082b1de9969,0x7967782c27bc1511,0x1500b820822a0596,0x8f00b8aa358f1118,0x28b43c562b2cff2c,0xef258ac924164324,0x1659be0b151582d5,0x5d8dc17282e505a,0xb5e715d61e99f28a,0xe5b33cb287955955,0x95caf65fb2bcb284,0x1208000000014532,0xc9e2c8e0504e7028,0x100841647880,0x32000150000000,0x212200000003,0x84000b17800420,0x500577d01c840556,0x3f10492128512800,0x60a80e4f02e23031,0x8080481000c40000,0x28a658dc0a09ae2,0xc3e0509004000002,0x8a6201c58bc0a2c2,0xe055902092105821,0x90a10548c6a0b227,0x44020b408c85024,0xee00143200c36186]:=by decide +kernel
+theorem a47:R 752 10 (p [0x12351444282080,0x2d0a10350410c850,0x88b4144128500005,0x8c41600c051802d2,0xd00030006028010c,0x21912208aa80942,0x81080050a8186c30,0xc0a08208208620a4,0x118800000039802,0x8a0ba55b7f8a2949,0xf914508204a08000,0x90000001453105e2,0xdee05051f0282820,0xb108208620a40100,0x398028a0ba55,0xb778a2945f914508,0x409410000000028,0xa6209c5b9c0a0a1e,0x542094018138018,0xd028010c89086448,0x834554449bea1461,0x2c7000a151861b0c,0x3028205840944849,0x205022b008000000,0x4e17532db7c5175,0xb3f0a02010252040,0x1453103e2d,0xae0516c702a104a0,0xc09dc8031a4cf02,0x8010c89086448834,0x575b3d4449bea146,0x16c7000a15186186])=true:=by decide +kernel
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p10u2d3 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (A (A (A (A (A (A (s a0) (A (s a1) (s a2))) (A (s a3) (A (s a4) (s a5)))) (A (A (s a6) (A (s a7) (s a8))) (A (s a9) (A (s a10) (s a11))))) (A (A (A (s a12) (A (s a13) (s a14))) (A (s a15) (A (s a16) (s a17)))) (A (A (s a18) (A (s a19) (s a20))) (A (s a21) (A (s a22) (s a23)))))) (A (A (A (A (s a24) (A (s a25) (s a26))) (A (s a27) (A (s a28) (s a29)))) (A (A (s a30) (A (s a31) (s a32))) (A (s a33) (A (s a34) (s a35))))) (A (A (A (s a36) (A (s a37) (s a38))) (A (s a39) (A (s a40) (s a41)))) (A (A (s a42) (A (s a43) (s a44))) (A (s a45) (A (s a46) (s a47))))))) (A (A (A (A (A (s a48) (A (s a49) (s a50))) (A (s a51) (A (s a52) (s a53)))) (A (A (s a54) (A (s a55) (s a56))) (A (s a57) (A (s a58) (s a59))))) (A (A (A (s a60) (A (s a61) (s a62))) (A (s a63) (A (s a64) (s a65)))) (A (A (s a66) (A (s a67) (s a68))) (A (s a69) (A (s a70) (s a71)))))) (A (A (A (A (s a72) (A (s a73) (s a74))) (A (s a75) (A (s a76) (s a77)))) (A (A (s a78) (A (s a79) (s a80))) (A (s a81) (A (s a82) (s a83))))) (A (A (A (s a84) (A (s a85) (s a86))) (A (s a87) (A (s a88) (s a89)))) (A (A (s a90) (A (s a91) (s a92))) (A (s a93) (A (s a94) (s a95))))))))
+theorem safe:∀ i t,p10u2d3 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (A (A (A (A (A (s a0) (A (s a1) (s a2))) (A (s a3) (A (s a4) (s a5)))) (A (A (s a6) (A (s a7) (s a8))) (A (s a9) (A (s a10) (s a11))))) (A (A (A (s a12) (A (s a13) (s a14))) (A (s a15) (A (s a16) (s a17)))) (A (A (s a18) (A (s a19) (s a20))) (A (s a21) (A (s a22) (s a23)))))) (A (A (A (A (s a24) (A (s a25) (s a26))) (A (s a27) (A (s a28) (s a29)))) (A (A (s a30) (A (s a31) (s a32))) (A (s a33) (A (s a34) (s a35))))) (A (A (A (s a36) (A (s a37) (s a38))) (A (s a39) (A (s a40) (s a41)))) (A (A (s a42) (A (s a43) (s a44))) (A (s a45) (A (s a46) (s a47)))))))
 end Cp10u2d3
 namespace Cp10u2d2
-def R := chunk B p10u2d2 p10u2d3 762 10
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p10u2d2 i n := chunkSafe Cp10u2d3.safe ok
-theorem a0 : Q 0 [0x6c0b249c4857f62,0x4e242afa52429f8d,0x2713b3c4ecf38c9c,0x4ecf38c919e89920,0xb25c60bc3f82c160,0xbcc7e89923305c2c,0x9119cff64ecc9242,0x8e4a4ce733244648,0x2dc949ecc27e4fa4,0x821c984909bcb290,0xe9a715f296c25f2f,0xa12797d94872d3fb,0x9647cbc13fb2e8fd,0x948753970be03c3b,0xfa430190fdfdfefd,0x9d3fbf7f7cbe1fa,0x11ff7d057a4912b4,0x299cb428dd0a4522,0x76851b96851ba146,0xe05eb500f2d0a01e,0x351b8e64845f13a1,0x25270e6c9f57ba18,0x41ff8d8427a1d0c2,0x10f492256851ba14,0x6e5a146a44ed0a37,0x428dcb428dc0bc33,0x403d0a01e58668dd,0x930bd092107c493,0xaaf743084f43083f,0xf43a18400e69a03f,0x41ee6c20ef347709,0xb09a5b019a0e706f,0xc38a734d709b0ea6,0x8cc1ae33c8f80c19,0xe33018ccdd613583,0x1f03f082fc16fe82,0xbe109d0e109c207f,0x4922568573968523,0xa146a44ed0a372d0,0xa37428dc0bd8a01e,0x58d46e8500f08c90,0x53e249f57ba12617,0xa1c687a1d0c209fd,0xc39af492256851b,0xa146e5a146a44ed0,0xa37428dcb428dc0b,0xd0a01e19d209746e,0x58668dd09208f252,0x6bdc4920875ee861,0x5de8743081ff430e,0x6bcd3407e81dcd84,0xd2dc206f34b709a0,0x3340ce05f840ae6c,0x3c33409f09a33023,0xc20301f8cd060370,0x179b85f1980e1013,0x807c02ffbf7f7080,0x3e10984e109c2007] := by decide +kernel
-theorem a1 : Q 8 [0x136482c6ce49a,0xb246be0b2416357,0x24e60b241634f244,0x60b8993130593130,0x5c2f07831a392c30,0x58cfc170bc1b0c16,0xc387360b85c2c3de,0xb84170b05b8f0fe,0x33705e1dcdc2f82c,0x663305e55c170b05,0x8b3c160b2182f0ee,0xbcab82e160b0586,0x1c164305e1dc1795,0x705835c164305811,0xc65f490c64f48ec8,0x748c7c62f480e901,0x8c3e9718c1e9c6b9,0xe9e9c2c5fe0317b,0x80dc7a301cce161e,0xf01aec860cf01e25,0xf0ae038580c58e43,0x1e25c87630185ff,0xfe430180c07e921,0x9a05ac334ce5a15e,0x8cc5df8669148162,0xe7c2df4ce5a1468c,0xc5af86691c0b167e,0xb500c662c740319e,0x35d6a3403d957058,0x79f02f420b858cf3,0xce0b01a01eb70cf4,0x36aef4233cf3e370,0xcf1b084f0ce115fc,0x90070d93d05c4038,0xaa88071d80386c80,0xb15ba157c5544038,0xea1982e16998723f,0x8603067a4466838,0x43370be816998434,0x319a4610d655c16,0x1df40b0590e10d32,0x80691403d8164922,0xa7c6938914fe14b9,0x389147ed49c4a4e2,0x6287d1325278949e,0x89938949ec139203,0x5c2c905929305c2,0xc160b05c2f609c98,0x49859293d9d8c949,0xc39b2490b7929327,0x970f0c908b921072,0x752404f1313f89dc,0x4de26712fb6c7625,0x7127891c47e23711,0x7889d271349887c4,0x2e20f89ccd262078,0x9ecc3ffb38987dd2,0x797f8587bd270b0f,0x3877f0ff130ebaee,0x1781fd9e6ec61cf0,0xbb859f679b49e6c1,0x4e08f00fa4912b42,0x99cb428dd0a45227,0x6851b96851ba146e,0x5eb500f2d0a01e3,0x51b8e64873c9f692,0x7d5eeb743a1b577a,0x18438f8dd0e36109,0xe861e1ec0b2490df,0xe349c6921b7d6938,0x90d7ec49c4a4f44c,0x90d3e2433f8d64e0,0xcb93ae0c782c060b,0x85920b0c39395705,0x85fc160b0590f6a4,0x9ce1cd9387785e07,0xc9a70ffa930bf7f6,0x49cc90bb85bc2ce4,0xfb4934851f52423e,0x49cc905f9349200f] := by decide +kernel
-theorem a2 : Q 16 [0x34d23b80fd,0x2379b0919cd1dc26,0x80cd20b8f3e11d79,0xb09b0e95cd22f8cc,0x69f080c61e33018c,0xd0603d6114788be1,0xd7915f5f489f0ae,0xe134b63b84270911,0xe1b0d80386e49c35,0x1b090fd430d924f7,0x446c54d1da88d848,0x6f2648d88a88d88a,0x25332951231156e1,0x13ada592a651a914,0x6ec0b249217e2627,0x8d49909c920feb49,0xc4905f624ed0c24a,0x4dc63a7cc3271293,0xcc3498dbc905c2c9,0x1982c069320792c3,0x5c2c160b05b8f60,0x9c939929349881c9,0x2434e4d3b3b193cb,0x24e70aec94980c80,0xe4c24f59c7fe3f72,0x6919a0c9e5fbfb24,0xe64839c9a49033a1,0xf7a3521f38f7f2c3,0xd74ce5879eb9c035,0x13d1387369871399,0xe8544f44f67aa619,0xb23cb430e89a61e5,0xa26987b079878317,0xf8b9c56f99771acd,0xbeb744f6d2ec13eb,0x7037f4b80be69a3c,0x71df8edcd8714e68,0xef37a5f84d8475e6,0xdf5cd498e9e2709b,0xe6bcd91c4c68f0a,0xeefaf867cd8e7c5b,0xe2afda39b0aed263,0x978433fb3f615dc3,0xc336472386102ba4,0x912b4299cb428dd0,0xa45227685328d974,0x291c0bd6a01e5a14,0x3c6a371cc9d9e27,0x424a4c9f57badd0e,0x86d5de861cde3743,0x8d8427a187870d86,0xc86c9a2362aa2363,0xb0070dc38f51346c,0x23878a9a6b46c3ac,0x74d027c86e48d8aa,0x36546c750cfd3305,0xeea24622adc1ff58,0x32fa592a651a9146,0xba37f74b6ebaeba3,0x7744d45175da9ba5,0xb61c8e67a5f76466,0xc8f86884dd027bae,0xb0c6dec33646ec8d,0x177961a37dfd1a2e,0x9b8270fb9a18f34d] := by decide +kernel
-theorem a3 : Q 24 [0x1b02,0xc9c6c2493bf5a4e2,0x48dfb1271242fc4c,0x4f151c91dbe35938,0x9d70ddc905923305,0x94fca6e52f272ae0,0xb18b82c160b21ed4,0x9399225724926924,0x25e49ce199925272,0x8f945c9849287934,0x853f524a0fefec93,0x9920f7269240ef0d,0x86c01c351b0e6e2a,0x68ed430d46c24ff8,0xe9a5b90d931b0a36,0x2aa2363b2648d88a,0x88d88a2533295123,0x1156e127ac6e964a,0x9946a451a9243325,0x2361c53e5a175919,0xd1a913b428dd0a37,0x2d0a3702f42807a1,0x40387379619a3742,0x48a7f424a4f124ea,0xbdd0e8743a1469a5,0xbd0e84d3407e93dc,0x9de6c26c247f34b6,0x33483e3d78714e6,0x9ae1361d4d198d5e,0x1c8f80f03e4e726f,0x8cc063337586664d,0x7267c21b70affa12,0x785770931cd2d8ee,0x109c30d86c01c371,0x2fe1aa186a36125b,0xc86c9a2361c53a88,0xd8e9a5b93246c454,0x46c45129994a8918,0x8ab70a5d6d2c9532,0x8d48a3524895a14c,0xa365d0a452276853,0x396851b092bf4291,0xc0bd6a01e5a14038,0x494f8d46e3992247,0xc4e84985c39e727d,0x5eeb743a1b577a18,0x493f8dd0e36109e8,0x61e1c361b0d01925,0xe1b9270d46c248f8,0xa9a3b46c24878e9a,0x5b924f7446c551b2,0xa363b2648d8aa88d,0x8ea2533295123115,0x6e11fada592a651a,0x9146a50a44ad0bac,0x8fe8dc91b090dd22,0x76851b96851ba146,0xe05e8500f2c3346e,0x19a01e84911be249,0xabaf490a7af743a,0x1469a3bd0e8743a1] := by decide +kernel
-theorem a4 : Q 32 [0x16da657b4e664fb,0x47673b47673b5d70,0x991cc7e73d6bda63,0x73998bed39daebb4,0xe662730fe19ce661,0x73079ccc0e5ff19b,0xacbeeebc4b9cf50e,0xbb11973dd6eb75e3,0x897bf111979f111e,0x2eb869e9e23b71b8,0xc478e17c478baf1a,0x6c788ec46e311977,0xf31e33a7a6e32eb8,0x8c465cf75e25f9fe,0xeb75d34311971cd3,0x4066bacd84d85466,0xc3433426032df96d,0xcd84d84d868668ec,0x665af84063335070,0xd0c065a785d6ebf7,0x12f0d0dd659f8546,0xa334d019aeb36151,0x9a3b84d84d0980cb,0x2e58f361519a1384,0xd84d19961c6785f3,0x507080c666bacaff,0xee25e175bafd8546,0xa3869b2688d8aa88,0xd8ec992362aa2363,0xb0073d51351346c3,0x8a7889a6b50c351b,0xe95e226e17d26d3,0x3065ea24622add13,0x5b4b254ca35228d8,0x386e34aee56f86a,0x3612b3c54d1da861,0xa8d84abf1d34b70d,0x364f74351b153476,0xa236123bc764c91b,0x1550d46c75129994,0xa89188ab709fd6d2,0xc95328d48a3649e8,0xc17100e2aa201c7,0x648038682c7ce878,0xf155100e3a816998,0x4343389184343305,0xc2d330e47e10c078,0x6750c01a44668384,0x337559570589dd02,0xc16438434ca01a45,0xe1b0d24aaf0d5e,0xc39b8a9a3b43386a,0xf612a7c74d2dc9ec,0xf4064c5e8cc9ef15,0x53d5ec77d95c848f,0x7d0efe2aa2f63a89,0x1afa6653e8c7d4f5,0x23084e528e6489bd,0x124d3294caf522bd] := by decide +kernel
-theorem a5 : Q 40 [0x32cb2c9cd9b59b,0x576c8ee135964e76,0xb23bc6bc36db7dfb,0x59b576c9edf136d3,0x9dabb39ccc47ec30,0xe3438546a8ed51da,0xaa8ed556d55954d4,0x553d7ab23b4f4ec9,0x8dcd51b213555b59,0x64778d73546cb271,0x765535bf28b36e32,0x9a6b2cb2c9cd9b74,0x6c8eed6467eb2c9c,0xedb576c8eed65c76,0xb0e6733b59c40769,0xcc46ebb576c9e7f1,0xe98cd463319b0cf2,0xe78f3c3b6c7677f3,0xbb9dbcece75f3ab9,0xd3ce8e73f619cdce,0x5e72761d8d87ab61,0xb0d8671fbef9c5dc,0x6c3387aee1786771,0x9c1e168361cce666,0xff3539a7dc70b337,0x985cc1ee38596bcb,0xecb2cb27366d66d,0x5db23b84d65939db,0x6b36aed91dc26da6,0xff64763bc4db4e76,0xaece66f75d9bbc47,0xec30e3438546aaaa,0x9b9d51daaa8ecdbe,0xab2a80e954daeac8,0xd5367aa6c735fb2a,0x9adc074b333c3fe1,0x9c066af21a0d9353,0x9a7d91d8ef934390,0xd9303977c860301f,0x3cf3c9a5f9c7919f,0xb29a3f91df3d3e5c,0x6e3c7919fb2f4f99,0x1e2e3c7934380d07,0x91fc4bff98f01cbd,0x37199fc663396878,0x99dd965964e6bb66,0xd66d5db23b84d659,0x39db6b36aed91dc3,0x6da66fb59b576c99,0x9d7665fc4d39ea1d,0x7623f61871a1c2a3] := by decide +kernel
-theorem a6 : Q 48 [0x65965939b,0x2c8ec7709acb273b,0x6d66d5db23b5da25,0xe1b6d3abdacdabb6,0x70cebbdcbe26da73,0xb57673447aed10e2,0x3f61871a1c21351f,0x7d51daa3b5646a8,0xeed1da1fd0eea8ec,0xd1da8d0dea8ed555,0x556d5591d8ecd51a,0x2aab6b2caa6b2c9d,0x3d9579459b7194d3,0x4d35460335d68673,0x613546684d460340,0x39f9cd84d84d8546,0x684c667478406333,0x46668f35070badd7,0xebafa7ee25e151c3,0xd0e151a23b44774,0xc8d11dc21342fa15,0xd11d9aa344768a34,0xa30a26a2684d4749,0xffcfbe89a89a8fa7,0x3f369f51959b0c32,0xd0cd3426aaaaa13d,0x55646a8ee4684741,0xfaacaa03a55c6be3,0x5d867d761b2ab8d8,0x6cb0f56caa6cfe7a,0x6436576c399a0dd0,0x5ecaed599a09d03f,0xcf4c873341ebdd93,0x23b8dc60301aa817,0x5476aaaaaa80f559,0x5500e7ff61ccd876,0x36576ac8dc7b3f61,0x84d5c6be35d86c36,0x5571b0d961b2af2e,0x364c7ee37196fcb2,0xf6da7f7b4e67efb4,0xe78a7b47733d2f9c,0xed3f39f7d867d761,0xdabb5d9ced71da73,0x619cd76c33e79ccd,0x8ee3899cce662f11,0xa4ce6bb39fec4763,0x49f0f12fa5f2db96,0x3d93e3b23b6593df,0xb36b36b26a2c391b,0xec76aed931b9aa3,0x6426c361dabb5dda,0xc9acdac338fda6bf,0x71a36db8e17e534d] := by decide +kernel
-theorem a7 : Q 56 [0x490c,0xd420b586691c91cb,0xcd7a866ad05a5df,0x623d2392deb2c334,0x6e7582d2cfa575e2,0x5d00c6695fc73403,0x19a55f3ad0cf10c1,0x703c0b4a7e0582f5,0x403c3319eb8672e1,0x5f0ccdd08cf5c33c,0x33c334514510990d,0x119a26a0d12d9a8a,0x2890d28e93f44d41,0xa32b3519486680cd,0x41a8cd51a35301a4,0xdc076346a6690c67,0xacb8573466a8ec76,0xaab6aacaa6a2aab6,0xb2caa6b2ac8d5497,0xdb8a76524ecaed51,0xdf2a34426cb0d957,0x9459b7194d3551da,0x47d22ea8eed1da43,0xd20ea8ed95daa3b3,0x546a8ed51d8ed554,0x776aa3b65535468a,0xaadacb2a8ecd6593,0xcbb2af28b36e329a,0x6aaaaa3bdf3a35d5,0x65501d2aa13d5564,0x6aa3fcfee7bf6550,0x1d2c9dfd957921b3,0xa347ba3bd95daa8e,0x7e4d1e4346fa0f5e,0xec995cbde430180d,0x51daa3bb666a8ed9,0x5daa3b3546a8ed55,0x476a8ef7cf6aacaa,0x6a2aab6b2caa6a2c,0x9ddd95477ca2cdb8,0xca69b6da8d7b6d1d,0xe29ce76bad0cf0a0,0xfd01e733f7da73c5,0x3da8cf39daebb4e6,0x76f3b39cf468c745,0xf9ccdbe697199cd7,0x67311979dd6735d9,0xcd16e23e9bad15f8,0x97453badd6a8ed51,0xdaa89f5476caed51,0xd9aa35476aaa3b55,0x5b4778a765535155,0x5b5965535964ebec,0xabca2cda3bc6534d] := by decide +kernel
-theorem a8 : Q 64 [0x9255ba557a,0xa9d654fadb8748c4,0xd079654bad530d5b,0x8371e0d232e5a268,0xdcc3c1a99f1cd44f,0x1a735da01c4f3cf9,0x41e93efb078dc1aa,0x3f60f32e9359b7d9,0x2dfa1d827c6ebf7e,0x84679bd827970afb,0x5c93f05105104144,0x1441441050301888,0x2e828a2830594426,0x90c169a55828c44,0xd4182ea32b051059,0x44260828188cb113,0x5060ba0aa0a97e5b,0x144f0d05189bf80a,0x67e4a0bb12341e62,0x311543d24353fd23,0xb21d2a77a407480e,0x9d5c6a6fa6c643c3,0x3b8d4cee301a97c0,0x74ccefaf3385a6dc,0x6bb21a65c0763e9,0x80e160321a63c076,0x321e25c06967c3f9,0xc07a80d4afe80d4,0x9fe8ed48fe8cd47f,0xe8cfd19fbe3beba8,0xdfd09c2d45f13f7a,0x6335138cfdc2f8ce,0x470b4db8cd76034a,0xf8cf376319c2c669,0x87c3f80c66334ab8,0xcf3633518cfc6333,0x4d019aeb3613615d,0x9a1351a87e1519a0,0x350ba83cd84d8576,0x68ed46a0784d19a6,0xbe101c2bb01e19d4,0x7b97199a8385d70a,0xedd7d3751ee5dd7e,0xe25e151c2a38546a,0x3451450688ec8688,0xcd135135195a2834,0x426434ffa7dd1351,0x3519712e434cb9aa,0x301a57cd41a8c069,0xa734860344d198ce,0x535066a0d36482d3,0xde4a79c170325105,0x920b4ef920b24169,0xd727505b0c961e0d,0x39f134e393482e17,0x83c1937d705a6fc1,0x6932704e0b458683,0x5c2e169b705b0c1,0x70b05b0c170b05a6,0xbc169a7059a0b818,0x2d2787fd41787746,0xa60b0180c160b4bf,0x82d260bc3b82c169,0x4f05a4c1787705ea,0xb49b82082430690,0x4860a2082882c180,0xc21822304860d20a,0x20b4c12183830602,0x99f84304460a2434,0x1824321a65c15412,0x190d31f0060b4c3c,0x1824380305c0e10,0xc07a837b46a70169,0x7f88a32901ea0dee,0x2c17a837b843843] := by decide +kernel
-theorem a9 : Q 72 [0x8a25b451a5185134,0x26896cd45144b74c,0xb0a2684c26684d12,0xdcab1f3562e6a0d1,0xa99a8fbcbf6c68ac,0x3cda61cdc38a7361,0x514414414410503,0x18882e82882c820,0xa06031105d055450,0x60a2884c194169ad,0xc3cf61a0a3113506,0xba8cac1541543cb,0x6295e1a0a3137019,0x282ec48d07988c45,0x1448688cd135136f,0xee8cad141a21321a,0xb5d56e89a89a8cb8,0x9721e19cd5180f3c,0xe6aed141a32b0980,0xd3de690c0689a331,0x9ca6a0cd447688ee,0x9583a23b866688ec,0xd51a23b3426a3451,0x9d28c2ae744d442,0x6684d109d2acf557,0xa26a26a3ea79cda7,0xd46566c30cb4334d,0x982082430690512,0x182c180c21822304,0x860d2090c1065055,0xfeaa70603086088c,0x154121832ab89704,0x864357bc0182d48f,0x6090e02e032906,0xf70060b577c34121,0xca407a837b46a701,0x60bd41bdc21c21a4,0x866a119ab9c16922,0x33cb0cf69eadf5ea,0x19ab416ac7ca9f5b,0x70e91cb0cd1b9d60,0xb53be39a018cd47f,0x8d39a8d00c67867c,0xeb433c0b4efe0182,0xe078160bd500f1bb,0x4233d70cf1b867a1,0x19d8f0ce5c2be19e,0x19a28a0d1c67a213,0x21a23356fa26a283,0x45121aafd52e89a8,0x9a834657290cd019,0xaa34519584c069d7,0x348603d51a99a331,0x9d8e5c2b9a133506,0xb4c144104156b82,0xacf04156383018ab,0xf07505868a0c161d,0x363c1c4c1a61a0b4,0xe38c0786705868ca,0xc16182c306997060,0xc0638c16182a82e3,0x8c3c1a8be285c14f,0xfcc1c064a0b0e25d,0xf32f130587358947] := by decide +kernel
-theorem a10 : Q 80 [0x4673c663,0x37e232335d99f133,0x1e28997f2997d7be,0xbb2de22c8ee330d6,0x7478361e0c56a272,0x56646ad8caf54e0d,0x88e8d8b8757d737a,0x70877d7d37ac1af6,0x14c9788070e6e10d,0x60d60f32f0bc1af1,0xd25bfabebfb63403,0x4034b1786c661b24,0xd1446c44d653a362,0x3198cc660af0ae5a,0xad86a36d5dc44d09,0xc8c9f4992f11351b,0x114c3f511b293426,0x807177eb23742684,0xd1b8668d46a34d09,0xa34d0982882a8288,0x28820a20828180c4,0x417414551d828aa3,0xb055055055045685,0x60b3190510650580,0xf0d8b87889a8305d,0x46a60832444d8882,0xec61bc0610c15dbc,0x51140388c4724f0a,0xd91ec87258ff9127,0x12c77c4e258df966,0x4b0f30c949c2d8cf,0x9c6c391929361b17,0xf24c985ebebb0d8a,0xe4e1ff313c94706c,0x4727064e0d87ec37,0x2527b04e49a4b8c9,0x49e63d85e4f2d27a,0x930c2492bf725264,0xf2d26baf2495bb92,0x93da3ad1c9e593a9,0x3cb0690550410690,0x5104144906032907,0x105505505121b09c,0x1969b1834aac1f06,0x924560b05e320e34,0xb03c1441603820af,0xfe60e030860dee7a,0x4b8e53ed8c111a2b,0xf84afde228ca411,0x1d2ba784c59f93ac,0xa69d6538e2bef5f3,0x88f15f896c46bdfc,0x57af8d38b0d86239,0x9ccc4733c747cb61,0xd38b0f0aec3c0f88,0xd86bcfbefaf1d77e,0xbb7beff0f97ad213,0x11ac3e9e5aebe911,0xae9e95b7a855a912,0xb4291c91cb428d56,0xab495cfe15e85d7c,0x1748dab97d0bac56,0xadc7350e5c7e952e,0x1f25bfe5a1403d49,0x2e3c4addf124ea4a,0xdbf426ad9f430e29,0xf426e87430eba1d0,0xa28a28ad7cd84d35,0x1356ae896d145c6b,0x4f71c3d347466a28,0xc8f472b8cdbebd8c,0xd44d41a3538526b4,0x78567e684dc6b37e,0x9acbe184d099ab27] := by decide +kernel
-theorem a11 : Q 88 [0xa,0x2884c15511d83482,0x8a841461a0a31134,0x260ba896c1441551,0x1d828a20829b0e0c,0x51889ad7705d055,0x5505504568560b3,0x1905104168bc8cd7,0x80a31105d8c8780c,0xa415f3c5115ec462,0x20d20aa0820a3492,0xc06520e20aa0aa0,0xd2ab5bc1a4195591,0x832d22b24560b4de,0x320d20820ca0b67e,0x96cbc667c0610c1b,0xdc26032904474af7,0xe7a4b63e1a0d329f,0x7504468c8e1316be,0x4eb2994a855a9361,0xc9491872d0a355aa,0xd25acf857a1758ad,0x5ba175e29d230b5f,0xf1cd439a1f9331f1,0xa9c70d8f2d0a01e2,0x58efbd25c7892752,0x57af8dda1d0c3ae3,0x743a1356afa18714,0xfa1d0a21344768a2,0xd77a5109c2884cd4,0x5146996144d4512d,0x8ee56839acbf3513,0x5068d4fd6379b4fb,0xad333361356af0ea,0x684cd09aaaaad6f5,0x5591aa3b91f31dac,0xeab2a80e955591ab,0x8d7564723d57b0d8,0x6caae371b2c362fb,0x2ab07f9e990e66ca,0xed87336afb55d95d,0xab336a7b51c8733c,0x33b2b9fcc7ad3d86,0x301b2d3f6476cb2,0xd3736d66d64d4591,0xdb23b61c8d8723b5,0x76cae5cdd1e6bed6,0x1dacc8ed67166161,0xb15ed60bb8dc76da,0x6e8edd1e26a21344,0x768a34a30a26a26a,0x25b447688ee9697c,0xb6384568ae5cd09d,0xe567b9acaf35135,0x1a9fac4f369607fb,0x49b09b09a1334260,0xb49c154168f82882,0xb45c105a1e0c063,0x41c11182e361b3fc,0x171ab2305505c6ac,0x8c171ab2305c7831,0x582c38c82cf790e0,0xd88f0d0580f1c798,0xf677837b71e07c1a,0x699838c9f0610f31,0xf86706f7307015ff,0xc2182c371af3e2e3,0xe38f078778438b1f] := by decide +kernel
-theorem a12 : Q 96 [0x1a659446ad965092,0x49c4e46ec7bc8dd9,0x8f654ed8929922b,0x5985c974393a92d,0xcf2420e4ea913b27,0x72ce7f59659ceee6,0xf733ace5f59395f2,0xc4b93f124924939c,0x8e696f671fa3b534,0xed9c4fac6d6ee2b4,0xa7983dc6ee2fd757,0xbb71f5d74985154,0x5b0b942491492491,0x563b1ec152e155bb,0x6713e581251648ac,0x1660727527525b7e,0x482fc9d649345145,0x24c9451444a8a28b,0x2cb1b094e1158cf5,0xf87f79c38c7841f,0xf0effd24895a146e,0x46e5a146a44ed0a3,0x742b2d0a3702f0cd,0xf201e5866807a1,0x25c3f8970be249d5,0x7ba18743084f4308,0x1cd3407eb83cd84,0xd1dc26c2e0734b60,0x335bfedf785bde6c,0x26c3a5735bce336e,0xfc2036eb8cc06334,0x180f585b9edc785b,0x7edb7d7dc0fc38c7,0x5dc30d0d770843db,0x5e8a34a30a26a26a,0x8d12da23b44772c8,0xe515c38a735b4e6a,0xed109a25b1dcad27,0x359ce6a26a3ea4cd,0xa7da4d84d84d3414,0x4154145104140c06,0x220ba0aa0aa0a2a8,0xec14551d82a822b4,0x2b0598c828820c90,0xd06220ba0ca0b8e1,0xb2faf0d051889a83,0x5d46a7191f01843,0x57df144500e2311] := by decide +kernel
-theorem a13 : Q 104 [0x14428b1,0x2468ab148d492485,0x42dadd3e2a481c8b,0xceefc2b4bb98ff3c,0xf37df037f6a2ba2b,0xa28a28a28b010451,0x5d15d17117114514,0x58e8a08a28a083c8,0x22829cae08b22253,0x45dce8ae5d131bea,0xcb34d68eb249a236,0x28e9a5b524cedf4a,0x3aa275fa8a526bb5,0xd4596767ac9150c6,0xe115a5bcc5fabce1,0x6f7c2ec78718e4cc,0x48a2c489b58aebf1,0x51a4927b4492e4f4,0x4a42922324924524,0x92490416535c78ac,0x16eb705a59c17a82,0xdbbe0b06b82f5041,0x6905d0419490603,0x106960ba0824dae,0x30198927b84c067,0xa0c2613200ca6b87,0x1580dd5e034afc0d,0x960306780c960820,0x82e820a248329060,0x20ba9c104144974f,0xc07980c25c9f2934,0xb60ca51061325341,0x8683098480ca6b7f,0x1580dd2e034abeac,0xb01b75c078c71451,0x4514517115d42822,0x8a28a28b88aea141,0x145145e451183011,0x41d488c116d06552,0x9a5b05117105528b,0xa45643313d2cba75,0x84d7492f4c9446ad,0x968492493918f6c4,0x94c91582cc3e4ba3,0xc9d4970f920c7275] := by decide +kernel
-theorem a14 : Q 112 [0x185cb2d93d,0xfc5cb28852492713,0x85c763de071cb539,0x6a76c4a2c91582cd,0x4e4bddc9d49d490b,0xb93aa44ec9dcb3db,0xd65967b3bd7deaeb,0x2cd64f4fc9e8f897,0x9f924e249272cf12,0xdec6e3b534ed9c4f,0xa94d7ee2b4bf9a7d,0xe6ef2fd750b7859f,0x5d703b288d072c81,0x2713349b6cb3d892,0x9922b0599bc97939,0x3a9211724964ea28,0xa28a2e22ba2e22bb,0xb1141145145c45e4,0x5c45e7204515d144,0x62f2288c12411419,0x72cc1445c41972cc,0x1445c41d8d28ba45,0x643333d3ad3aa4cd,0x7492dd75d77174d2,0xdba8baebb8f26a28,0xbbc88d1a5176559a,0x38a2696c2653098a,0xd0665fd5979b3584,0xc9716145c9617227,0x3c7c52491761563b,0x1ed6cf175b3c3f02,0x4a2c91582ccae4bc,0xc9d49707920f7275,0x924f7435474d5199,0x3246c751b1444ae6,0x526bc1d4a5458e3d,0xace7f591a8d34b69,0x146a4543ac22b199,0x93f579c2eff841df,0x92f298dc28a9606,0x962e15dbe4a98d14,0x9245d8f7b397f0ab,0x1d295a52b477be04,0x92992b9f05991c9d,0x49d496ff920e7275] := by decide +kernel
-theorem a15 : Q 120 [0x15,0xd145145745745160,0xa08a28a28aecc58a,0x8a6374574574517,0x1041045171171065,0x6905114c6ee69c1,0xcb30450622534584,0xe89b5d1d69d5266b,0x449628a28a2e228a,0x2bb896f0a08a28a2,0x8bce7eb8a08aa8a2,0x88c514478bf7c124,0x1141c7b071b4cac1,0x745b41d4e8de960f,0x90cd9f4eb4ea1a73,0x5d3ae936176309c5,0xac2bf5c51549dcec,0x1273f3d6054bb1ef,0x3b3f1e0b81d9664,0xa2c915e0cd8e4ea4,0xea4867c97df93a8a,0x28a28a28a28b88a2,0xe228b88a08a28a28,0xa28145154513d3c5,0x1412982fb70582e0,0x9afc1d41d71ac1d4,0x1900000c68000c,0x76e69c056d080168,0x31da02a100007cb8,0xb86f150a9e8f8a2f,0x17d7e2c0f4cf9adf,0x1d71d432e6b14514,0x462ba28b88a29228,0x228ae8b88a28a231,0x6762822926927b14,0x5049069141241141,0x2486536038ac86fa,0x721a65c87ac2cd64,0x3258a28a2ba28bc8,0xa29228228af9f145,0x17117116762822be,0x5c511e25b14125e7,0xe0e2e8a2e388a092,0xca282482490ca6b,0xff1590df1e434c79,0xf50c39ac87a922e,0x24104942a0739e4a,0xc37822e24927b149,0x25e7e0920934924a,0x49849208a482ca7,0x831582df0e0b4c38,0x2f505ea0b0bf82f5] := by decide +kernel
-theorem a16 : Q 128 [0x303b288d072c8,0x1249c4ecec9b1bb6,0x59ece3fdb391c98d,0x922b059c3c986f93,0xa921d724964ebb02,0xc9261ff9b64e261e,0xf89c4c2f6a4e2527,0x13877e899293c4e8,0x9938949ec13a4e1c,0xe4a4c170b2416482,0xc160b05c2f609c98,0x6f930b2406032497,0x9b93cb49f0c925c6,0xe4f2d27c326164c3,0x5e270cf863c2fe16,0xf0af853c27e12f08,0xf843e1fe0ff0772d,0xa4e2693837c4d271,0x335ece0cfb3d6270,0x5f82bc13d270b49c,0x2e08f03fc3fa0e27,0xaa4e673349c09dee,0xef2f49fee66f2774,0x3b8bd273399e1fc2,0x7037817e076511a0,0xe99024e266936db6,0x723931b24560b37f,0x930272752439e492,0xc9d6493446c751b1,0xd524c91b1d46c454,0x44ae6529194a8b1c,0xb352e723ad6a451a,0x9146c25384563337,0xbeaf38603f0871e1,0x25baebaee2e9aea2,0xebaee3c9a8a2ef22,0x346945d95c8e8e3a,0xcf44d09c6c262b41,0x9bbf565c05cd6132,0x58a28a28a2bb8e14,0x114c628a2ba2f22e,0x22e14114574511e3,0xf1450490451711,0x71c4b60cba00e0a2,0x2e20e04507528ba4,0x5643373d3ad2cb0d,0xf9ae92593a41745b,0x6154249241272ac1,0x52e054bb3fff67b7,0x83b3fde0a083b3fb,0xc929922b059b7c9d,0x49d490db92fe7275] := by decide +kernel
-theorem a17 : Q 136 [0x1248f3c4499,0x8b51477e28a595b5,0x2b6a28a23656d56c,0x9263ed12914527af,0xa4e6fd4a713397c4,0xe1df0b8ebc4f5898,0x85f525a28e2d18e7,0xc71d13637e89a8ca,0x8c6dcdad9a89a8ac,0xf178b4635e6c69d6,0x75b35efef5734d73,0x3ea534e39c9e33f1,0x97d75143883f525a,0x44ec7b592cf463d6,0x596adac706d3ef2c,0x4e2f12b3c4924ec7,0xbd4e59ed7ef8c3c5,0xff672feaf3fe9362,0xfc2f5693837a4f56,0x93103eaf56e0c5dc,0x1041041520301041,0x58ace560c7d9a0c0,0x5cae0829f6fb063e,0xc180cd5b80c05291,0xe9fa94efaf16fbeb,0xb15efae71f899aef,0xafaea4b492151281,0xd1671562b457d605,0x395d03a2ae2a050a,0x2c4bc1408293d1d6,0x8de8a7e627a6fce2,0xfa0cfb5c1ffdae37,0xf127bce93a28e4e2,0x627f89d3badace26,0xfb12756c9c5cee77,0xab64c4bc9c5a25b2,0x4f64924924c43c92,0x4924979f924b93f5,0x29b11c570b893c2d,0x36f0bd6161efd496,0x492093b1311f88d0,0x4999131170492621,0xe4924924c449d11c,0x4e2e427627164ec4,0xe2c165361f8ac169,0xaf05c11c17a82c3c,0xe0bc0782f5256245,0x252062229208b9d2,0x493de27122924920,0x920824920b8db0dc,0x560b88382d34e0b8,0x1f82f505877c164b] := by decide +kernel
-theorem a18 : Q 144 [0x18553651c,0x71765052713a4ee0,0xe5b2d4edb128b245,0x60b3bf930b727527,0x5244ae492d2252c7,0xb153ab2cd6496945,0x51031115022e0502,0xa5b5c53c2b24eef,0xa15fb5c24fc4b274,0x5a2356cb284e2713,0x966b65b6db624a64,0x8ac1676f2614e4ea,0x48a7c9937924b489,0xd267c9dcb2cb47fe,0x3bf1bf5a31eb292f,0xe58989fe27132572,0x49c8ed4ed9edfb49,0x3f529b1dc569df3b,0x3c3de13faeb24791,0xfea4b4894b48dc54,0xeac235925b115606,0x222a82e05020a5b5,0xd1bc2b24ebfa12fb,0x5c297c4bc0e42c46,0x83a65a45e09389d2,0x279b4476c5c9b6d8,0xbdb690f931b24560,0xb3ab9308f2752448,0xe492c9d5244c85d2,0xd20f153b92d20759,0xa90a0c445408b81,0x408296d714f0ac93,0xa7e843ed708ff6db,0xc159828820834b05,0xd5996f0323fe0c04,0x1441472cd2ce62c1,0x7da30d062ae0ba0d,0x2b38fbc9dc0603b1,0xcb38682b3a657110,0x607b4cf6791cefa9,0x4d26c674e79cdd27,0x1ef49ea9310fea4b] := by decide +kernel
-theorem a19 : Q 152 [0x24920b,0x1d90514553b50148,0x832904194c40cb9e,0x3146d0ad4b3d27d,0xf565a157a96fa25a,0x28a2884c8688cd13,0x513506896d144872,0xd7967a26a26a0d19,0x5ca4334066a0d468,0xa3534180e20e690c,0x7aa353346633cdc,0xb857350683145145,0x14517115d42822b2,0x28a28a2f22ba8504,0x5645145e45118301,0x118a2e22e20ea446,0xe22832a341c5528,0xba456433cfd2cba7,0x584d74ea4a5a58e2,0xa75695fa5a56eb24,0xb2153a9206222a05,0xb81408296d76b85,0x649e5f433f6b84ff,0x8978924527206222,0x9208a4922e749271,0x789c4e2412410492,0x416536478ac169ef,0x5cabc170c705ea0,0xb13b82c9696c7b15,0x3b96cb344ad89c49,0xec5c4c99f0311170,0x22ed147db0381076,0x2752516c8715929e,0x72617e4ea489bc92,0x592b3bb6d23ceb2c,0xb1389d2a7db6da53,0xfb6041d89d491582,0xcf1e4c3fc994b93a,0x9226724969138f79,0x4b963965a96b1c7b,0x59659d24f67b947e,0x2712493b1c7bc6e9,0x1be474a1f6db681e,0xac7f15c0cf0f0393,0xfc0de62a712fea4b] := by decide +kernel
-theorem a20 : Q 160 [0x13a7f4,0x7ece7e72fe8ce71,0xfe8cfd19ce1fd2d8,0xfdd1c2e6ff13f64,0x6339bb8cf3cf7d79,0x18ce1633c8fccc06,0x3397b80c0785fd18,0xce16337c3e1fec60,0x39b78cc66e9719e1,0x5f23e33098ce6cee,0xbaecadd11bbeba8b,0xaeba239afcd3dd45,0xde44732f469987a2,0xecae988fa22347d4,0x194d94e2b41a87f5,0x658bbcd683c07820,0x8208a0cd7c105020,0xc4410622283c8208,0x2283c83307141045,0x790503cc45c9abc,0x15c50bc658b9cd73,0x1f35490291514d3,0xc1041511b327522f,0x629347591a9246c4,0xa2294cff14f0af28,0x3f579e16fe99bec0,0x7ed5d75d77174d75,0x175d771e4d751779,0x11cc7d1a65fe8bb2,0xc45d1c5134265309,0x8ad06a07d5962d73,0x584f01e0820d2082,0x920c06038d332f0,0x410690664e0c0603,0xcd331f84c43e034c,0x26032c941a61309a,0x4068b64feec07317,0x1ea2cf3580f01e0,0x3d649ec2623628a4,0xbecc3e42660ea22a,0x288fb2ff44c43d4f,0x5128944fa91aa95e,0x8cf40ec97158ce5e,0xfe3798cc58e33d0b,0x8cfc628a28a28a2b,0xa28b88a2c1411451,0x45145141b58a0831,0xb065de08ac196b82,0x9ff05962b735824b] := by decide +kernel
-theorem a21 : Q 168 [0x8208a08,0x208a08a0834b141c,0x4104196673e0a0e3,0x1171be082083018,0x538ce7940f93a78a,0x574db2e0cbe12c10,0x41065a490602ec04,0x1a582e820936b80c,0x41741a69c0bcc49,0x3dc341a6220d3098,0xcf4184c2640194d,0x9be2b01d01c06a4f,0x81b2c063270192c1,0x51065a702e0e062,0x26833d041065065a,0x41c0c47d9f383019,0x41074f1e02ec0668,0xa3c0659a6911f7c7,0xee83d9ae2bf673fe,0x379fa31ff726e48b,0x8184a151327fe852,0x60b8924cfdc12612,0x4cfbd024c2612482,0xd16ccf1582e72e0b,0x52382d960bd41631,0x70592c104105da41,0x51a67ce48301067,0xae0820a24cefe03c,0xc061313f88830992,0x834c34184c264a40,0x6536638ac0738f01,0xa8ff56580e7be032,0x5820834b05d7d96c,0x1050327ae0c04105,0x1452ce407996020b,0xa0bee9cd3ce656e1,0xa086e9a1c44169c9,0xdc060314523a9f52,0x9df5d96f7d79e7df,0x5d46f1365df5c60f,0xa92f39e0dac59e3c,0xefe02fb17620e9a6,0x73e0b3482cec1b5c,0x660ee9fd4a7839d,0xbe0c57839bfe0d45,0xf8365e0c5ffa92c1,0x41045041041c278,0xa0ba0834824e73e0,0xa0f208a08288a08a,0x2c4bc105d0410661,0xbc185393af8caf93,0x778a27d59705ef35] := by decide +kernel
-theorem a22 : Q 176 [0x1451451451451451,0x5d145c45145c4517,0x43f81141c6f8228a,0x2822825305a4e0d2,0xfc1a2b82a870754d,0x9ac1258a28a2e223,0x145119228228ae8b,0x88a28a231690e282,0x28ae8a2311d29c5c,0x4511826934b70511,0x44628a0920d22824,0x82282490f568f8ac,0x874af21a9fc86cb1,0xb39ac864b145e45c,0x4474a7145e71170a,0xd228a2e22e22314,0x517527c5045c4514,0x5c45a3f8a08a0e8a,0x3822e20e045e41d4,0xeb4a2da2fbba689f,0x4ea35f35d24b2662,0x693e29312268efa1,0xf15124c4fc146924,0x9ed1291209249ec9,0x2412490412416536,0x878ac1744705a9dc,0x17a82c6ae0ba4b82,0xc9628a2ba2ba1b2d,0x8a28a2c141145171,0xe4515d81b1411457,0x450d88f02e2e2288,0xc14417dd34305115,0xd14504104505022b,0xe7c19a94dc6cff71,0xd23dc6a6f71eb133,0x5ea4ba43ca3fd1df,0x43e2cec47050da53,0xb143628a0a36760a,0x4499de2d4ed20499,0xde2e64e0cee76ebf,0x7e7a94f062bc1d0,0xdf06a67c1eb831a3,0xe0e8dfa92c514514,0x5145168ce28b88a2,0x88c5145118b8df14,0x5145171145141897,0x8228a282057cb831,0xb068be0b3dc1a178,0x2a5f07519f9ac1d6,0x8af490e9a2790e9a,0x23d203a40743fa4b,0x643a6c643c33b8e8,0x6ee301d0bc078677,0x1d09c8797f9190c0,0x70b01cc5c8643d1c,0x8c070b0190df1e43,0xa9e5fc06eb7c3fe6,0xdc741f0184c07417] := by decide +kernel
-theorem a23 : Q 184 [0xd36a5f527a8f9b0d,0x45cd84d874afd0fe,0x7b9a5bbeb9a93a87,0xc4e134261384d873,0x76389d1be1bebccd,0xe5bfb4741fef4be6,0xe17e149c2fbfd9d8,0xfdfdc30bb1e1e9f4,0xe109c3c314574515,0xd14580a208a2ba2b,0xa2ba2ba2e22e30d0,0x5105115d1451458e,0x8a08a28a083c8228,0x2a2ee08b2225346a,0xe8b4fd13e3eacb3,0x4d6892c514514514,0x5171145171145c41,0x145145169fe28a28,0xa2d3dd4062a77822,0x828b069ce0b4dc13,0xdf82cb075c6b0496,0x8a28a34e736134d4,0x4da6fa25b45171b8,0xe151a8d13514647d,0x395c6680ec66a26a,0xd1a9c2938b7c2fb,0x7cc7d8dc781f8618,0x787d334266d35c51,0x45145c4574515dc2,0x8228a28ae8bc8b88,0xb85045645745118a,0x288c1241141971ec,0x1445c41cb305d141,0xd4a2e91590cf6f4e,0xb4ea9335d24b1451,0x45171145e45770a0,0x8a28a28bc8b88aee,0x14114514462f2288,0xc1241141d15f045b,0x71051c6d32b05116,0xd7734e0ea6374b4b,0xc867afa75a751c79,0xae925c92688d88d8,0xea9264a3a8d8ea8b,0x1bea24652a2c91cb,0x359235228d84a708,0xad567a7d5e708e1e,0x1a67c24b4511da28,0xd28c289a89a1344b,0x68a23ba658513426,0xbb4512d8ee5a2f9b,0x3af35135068d4fd8,0xa79b4bebfdd69999,0xb09b4c7875342613] := by decide +kernel
-theorem a24 : Q 192 [0x12cb,0x5cfae3d32d6fe5f6,0x5f6c7296dc6e3a71,0x2f8979526e3f6597,0x4723a5c77d79dbcd,0x5e5df98f41b8f03f,0xea4fda6999d8fd77,0x7e63fa693d7d09fb,0x5b7924163b20a28a,0x83294a76a029106,0x52a0355780c45342,0xb4ab755afd596878,0xeaa5e89726911b22,0x3458ea9248ab1f05,0x8ec145168ff01064,0xb01aa7c062d522d0,0xad2abf579a1dfaa9,0x3a25c5b0bb1c2d5f,0xd214555a7d59f049,0xd56f072c0a476acb,0xad81c4a2c915aa9c,0xfee4bcc9d491db93,0x51f249724958fd14,0x74d524d5774a3bca,0x8a8eea1aa526d59d,0x4596aa3ac91a696d,0x23522a129c22b54f,0x9fbf579c358786a2,0xf092c5145abf8a28,0xa1b16aee293b1608,0xa28a1b1450d82283,0x3bc582282286c126,0xb61b0457eb82286f,0x904959e2ea7e08ab,0x304576f924ea5371,0x9f5dc7ab8f5718e9,0xe1750fd4968a34cb,0x56f44dab3a26a2fb,0x45675b3512d9a8fb,0x8b369f6935666bf3,0xcd35daf96f29e6c5,0x79e7aafe5bde79b1,0xcfe5bf57e9555ea9,0xfbd69dcb551d6596,0x59e2ea7eb9cb3ada,0xc8dcb3b3bc5e9de9,0xdcd1e5cf8dcb3c8e,0x3de376cfc7d9d9fa,0xa2d262b5479f3d27,0x53749ea931cbea4b] := by decide +kernel
-theorem a25 : Q 200 [0x82,0x820d20bb819482e,0xc04104159a353f05,0xdca2cf90718082e8,0x34c2622088e03b1c,0xb388834e372ce6a6,0x23290194d26d5f01,0xa0dc0761749ea032,0x380c96ebaeba237,0x4d75175d75671afc,0x4d45177911a34a2e,0x9ab3444689b2b419,0x4f36d5741a0bec1e,0x6bcdea83258a28a2,0x8ae8ae8a2c141745,0x318a28ae8ae8a2c1,0x41745318ae8ae8a2,0xe20820ba298c5c45,0xc41941a41d18705d,0x16d0718ef746368b,0x53d1413a3ad3a8ff,0xcd68ea633198cc66,0x331dacd81d93198c,0xc663b59cebbecc66,0x354e794f77b76db8,0xd7ff1bf7c5ff529e,0x6da8f9e740fea4bc,0xdea3f7358a2f228a,0x28bca141145745e4,0x5745c45c45e51a2e,0x20a22f228a2f22a1,0x41145141ce782282,0x8114152a2e5afbca,0x2b69a05e5658fbcd,0x7292c51451451451,0x5d145c60a08a28a2,0x8a08a2833b04504a,0x60d73c11582ad706,0xbde0b2c7ce6b0496,0x28bc8a2ba28a28a8,0x504514514516bce2,0x8a2c1411451459e3,0x8a0ea0a2c1ae3822,0xb0559e0b2c7be6b0,0x496a579c551246a4,0x8d156292490aabbf,0x3bf06d6b08e81408,0x2b14f56ff0ad58e8,0xfcf3c3d7d5d7c4b] := by decide +kernel
-theorem a26 : Q 208 [0xebaebb8ba6,0xba8baebb8f26ba8b,0xbc88d1a51765b37a,0x38a2684e361315a0,0xd10fab2ecce6b099,0x2dd75d76578ba6ba,0x8baebb8f26ba8bbc,0x88d1a5176590ba38,0xa2684ca61315a0ec,0xbfab2c92e6b09edb,0xe493dd11b1d46c75,0x493246c751b1d511,0x29194a4652a29748,0x1d4b966b2451a914,0x6c25384563343fea,0xf38491f0d95e125b,0xaebaecaf174d7517,0x5d771e4d75177911,0xa34a2ecb64f47144,0xd0994c262b41a1df,0x565d91cd613258a2,0x8a28a2bb8e141145,0x145179e755fc5045,0x14511e363f145c41,0x241145171c4b60eb,0x1b822e20e34116d0,0x7528ba5ade43427d,0x3ad2cb2179ae925b,0xaebaee25b74d7517,0x5d771e4d45177911,0xa34a2ecab34712da,0x2684ca613e63a0d0,0x8f63d484e6b0992c,0x9ca6345c9616aef8,0x5254c692093bd7b4,0x63c1d8f796948291,0xd2c5eb4b03820e24,0xa64b59c1683f2752,0x752483e4d89c925f,0x3c88f1c793799790,0xde38f26a32f3888c,0xda6911cab39717ef,0xca6ea53b1eabf0cf,0x61fb1ea40f35ea4b] := by decide +kernel
-theorem a27 : Q 216 [0x489d8f69dc,0x33596596f5ac71ed,0x65967493de271249,0x38dcb3c8e7ffe476,0xcff7da0653718ae0,0x68bf81db9e07aa4c,0x99fa92e493dd11b1,0xd51d46c93246c751,0xb11b112b994a94a8,0xb1cfff5a49eb3fbd,0x1a696d1a8d454253,0x84563345beaf386d,0xbf0931e1d5248664,0xa46c39685d646748,0x9da15a146e5a146e,0x5e403d0a01c36d7,0xcb0cce76cf46e264,0x8fa126d8f892755e,0xe87686109e8743a1,0xd09a680fdb5fdadc,0xd84d1de95e136125,0xbdabc066d89ebaf0,0xd61cd84d874ae6da,0x9c6749784073df19,0x80c6683b4fda5cdd,0x1c326f91fc2fe7b4,0x7d8fdc57c2bb8610,0x9d0e109c36871451,0x45145745c45770a0,0x8a28a2e228bc8bce,0x141145145e451182,0x48228384608a0cba,0x46e0a22e20ea5174,0x8ac8689fa5974ea4,0xbf35d24b75d75dc5,0xd35d45d75dc7935d,0x45de4468d28bb2c8,0xbd1c5134271b098a,0xd06897d5964af358,0x4c96ebaebb8ba6ba,0x8bbb7775dc7935d4,0x5de4468d28bb2c89,0xd1c5134271b098ad,0x767fd5964a73584,0xc97249a2363a8d8e,0xa92648d8ea363aa2,0x25732948ca5458ec,0x5a97487d648a3522,0x8d863708ac6688fd,0x5e70d9de124fc24b] := by decide +kernel
-theorem a28 : Q 224 [0x5145145c,0x4574515dc28388a2,0x8a2ba2f22e22e141,0x15915d144628a092,0x8a2e22e20cb8f60,0xe071141cf0fa5174,0x8ac868e7a75a5965,0xf35d3a8a28a2a14,0x1145145145179428,0x228a28a2e20c0450,0x6022830114154a2e,0x9ecf90f7cf4eb4f6,0xfe1ef3d3db79098a,0x3a6a92135e7558f8,0xa3aa22693ea53ecf,0x9d233d53d44c99d1,0x28948a4bd1994db0,0xf92f19ab9f58fb5f,0x1993dc676bf19e93,0xc9885d92d8544eb8,0xb92093bd781d866b,0x6b8782a5d8f6b020,0xe27524560b46b92f,0x3275249de4dadc92,0x58ae8ae8ae8a28ae,0x8a2c05104515d15d,0x1711718e9a5b15d0,0x5115d145145aefc7,0x4d14115d145041e4,0x1141525f04591129,0xa370745afe8a33f5,0x659a6b4497249ee9,0x1135493246c46c45,0x444a94a8b495d1b8,0xf6b2352351b094e1,0x158cedffe379c24e,0x786daf0e4dd14699,0x7d689a89a886d1f5,0xe11cd44d47d3d9b4,0xfb49ab3355669be3,0x29d8c57867b7bd8d,0xe79b26ff8f26e4e9,0x968b6ca124e271ed,0x6d29f596c91db624,0xa648ac168c726dde,0x4ea4935c9b63924b] := by decide +kernel
-theorem a29 : Q 232 [0x8,0xa28a2134190d119a,0x26a26a0efee8a243,0xaf7d6bd135135068,0xcae5219a03354689,0xa835180e55e690c0,0x76346a668cc67acb,0x85734266a0c51451,0x4515d17115dc2822,0x8a28b88a2f22f385,0x4514511e22f2288,0xf1a5382482283811,0x41975dfc1445c41d,0x4a2e91590d60f4b2,0xe9d4aae6ba4962f2,0x2ba2f228a28a2f28,0x504515d171179c4b,0x62f28d1710511791,0x45179e4542d3fc11,0x79145067fe08a0a0,0x45054a8b96eef28a,0xd5fe8ff959654735,0xca4b14514462ba28,0x8c5c451491411457,0x45c45118b88a2316,0xb4e28228b88a2304,0xd267ee0a2288c5c4,0x511834933ef06914,0x4609208a0924345b,0x67c5643bb790d5ee,0x436594fcd643258a,0x28a28bce38504514,0x5171145c45e70a08,0xa28a09208a0e0450,0x65d7370651710752,0x8ba77643bb3d2cba,0x7529b9ae925f3c88,0xf1c79b8bf32f375f,0xc71b1ff359fa7bcb,0xce223babdd3e911c,0xb27797195e3faa2d,0xb2fbbba3dcff5659,0x4bcd7a92f0aa6c2e,0xca0a4e275cdc5c0e,0x4b23b6251648ac16,0x8f726e5e4bcc9d49,0x293924b489d8f69d,0xcb5c3d65967dac75,0x8dd654efcb3a4cfd,0xf1389249d8e59e47,0x1ef23b6d9e2fac6d,0xb1e2b577a3bee4f7,0x1fd5e651f28bea4b] := by decide +kernel
-theorem a30 : R 240 7 (p [0x5e45745179145179,0x150a08a2ba2f22ba,0x2e28d17105117914,0x5179150a08a28a0e,0x73c1141408bc82a5,0x45cb7cf9456d3497,0xcbac4cd7292c1741,0x74105104140c4418,0x82e82e82e838cc6,0x631105d04152220c,0x6680e3018ab7148,0x89a5336f8e6b69fd,0x493c4d9669acd25a,0x288ec268a34a30a2,0x6a2684d468a34cb0,0xa26a2684e872d2fc,0xda079a89a8346a7e,0xa4cda7db1a38af36,0x187370e29cd099a1,0x314514517115dc45,0xc457712de1411451,0x45c45e45c45e70a0,0x8a2f2288c5e4511e,0x37bf049045065d2b,0xf051171065d7b705,0x117107528ba45643,0x48fd3ad3a95dcd74,0x92dd75d77174b66b,0xa8baebb8f26ba8bb,0xc88ef5e8d28bb2de,0x9d1c5134268b098a,0xd06917d59656f358,0x4c97249ee88d8e9a,0x8d8e9a5b524c91b1,0xd46c75444a465291,0x949b9a7514ba56ea,0x5cb359228d48a361,0x29c22b19a43f579c,0x256786f3f092dd75,0xd76578ba6ba5b45d,0x75dc7935d45de446,0x8d379745d96f1e8e,0x289a132984c56834,0x83eacbbc39ac264b]) = true := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p10u2d2 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (A (A (A (A (s a0) (A (s a1) (s a2))) (A (A (s a3) (s a4)) (A (s a5) (s a6)))) (A (A (A (s a7) (s a8)) (A (s a9) (s a10))) (A (A (s a11) (s a12)) (A (s a13) (s a14))))) (A (A (A (A (s a15) (s a16)) (A (s a17) (s a18))) (A (A (s a19) (s a20)) (A (s a21) (s a22)))) (A (A (A (s a23) (s a24)) (A (s a25) (s a26))) (A (A (s a27) (s a28)) (A (s a29) (s a30))))))
+def R:=p0 B p10u2d2 p10u2d3 762 10
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p10u2d2 i n:=f7 Cp10u2d3.safe ok
+theorem a0:Q 0 [0x5b2d,0x1b3cd6c1afdb2d1a,0xbce4a70a634f82da,0x6b823b608ed35c2e,0x163479c94c67e531,0x6171bb79379b4d66,0xb0f794cdb4d65335,0x80c66f68b85b610d,0xdacda6b298b3ed29,0x80ed16d66d3594ca,0x6187298b6f0ca7cd,0xa0d7298a530238cb,0xd54d8c9d5e406a8c,0x7c62eaeaaea30f55,0x6630757901aac335,0x8bff517beab3fdeb,0xc9ac3dfaf203067e,0xa4be7535ea2c701e,0xa4b0192f50bf80c0,0x7aea03f4906d14d0,0xda94206a94362ef,0x1b42a453173816f,0xa94206ac1b16b815,0x120a62cf1cad4362,0xc75a86c67d8ed0a3,0x929879c14c1a5335,0x86f0fe53156a3901,0xb06f3c8343787f18,0x6c634501b3457e0,0xc07598192db16b15,0x516b050759818531,0x5ba157c550285056,0x683769ad6a6f2080,0xf5067a2436a3045c,0x2ab56a080d6a1b44,0x822ad6d0efa2994c,0x50406b55aa156a05,0xb20a9c6820a7c0a5,0xe0828f02c10466b1,0x43811c1188230238,0x20a3d735b4d72d82,0x3b4d653b4a66b02c,0x361ae0a031608cd9,0x9c816f82c419af38,0x117810782c013cec,0x4fe277137899c4bf,0xf2257127891c47e,0x237117889c462311,0x887c42e20f11f223,0x103cef761ff01cec,0x3ee23e4d61ef119a,0xc3ce1df019ac3afc,0x9af36031790e785d,0xc2ce031447330538,0x23c03e0250034600,0x1a30346420068c00,0x346028c0a60d5a84,0xd5a8c3036073e4a,0x6c154a0d06834de4,0x1a6871c6068c68a0,0xd35e6014e40df8d0,0x681b71cc1035e058,0x208c4ee069c40cf8,0xe600cbc14063ca7a,0x94cd70a61879c94c,0x2fe532994c06059c,0x9bcce19af3705018,0xb0d7292e7302ee16,0xf0b3c94d82851c58,0x11f9cc05fc16003c,0x29c82057c73040a,0xb816053c68200c4d,0xd8e6082859c0189d,0xc29ce4a6032994ca,0x60302c0194cd7390,0x1f30072051e08c06,0x8b9cc05bc1180c27,0xf05808786c09b82d,0x501aaae4d51425ea,0xca12756554060b54,0x505c8d07eb9417cc,0xa0b0192c062ebc39,0x407a80e5e4594554,0x972f28379ca11f96,0x5057809400d18006,0x8c0d190801a3000d,0x180a30298356a103,0x56a30c0d8117101b,0x466cce0aa5069a0,0xff18d141a0d3421e,0x2500346068c0034,0x6420068c0d180028,0xc2d01b5a8356a100,0xd8c0d86b06c08389,0x552814d141a683f,0xc0a0d3400fb6b283,0xdf1a0efdc9b8dc2e,0xb81ce0df3517b937,0x1a2e0d835c37cea0,0xcf0dea1bc29bc831,0xf36682fc16f282bc,0xd179345340fe0250,0x346001a30346420,0x68c00146068c0a6,0xd5a8430c0d5a836,0x29c482a941b0d60,0xd37906834d04f834,0xdc37809400d181a3,0xd190801a30346,0x1a30298356a036,0xa825c60806c606c0,0x47c11a9448087528,0x34de41a0d340fe0d,0x370dfb6b281df1bb,0x9340df85376b80ce,0x5f340af8d17013c,0xdc1b0239ba80fc36,0xa301b80bf0a1bd4d,0x13807c02e2ca4b3,0x401e68bc9bc9a007]:=by decide +kernel
+theorem a1:Q 16 [0x5b0636,0x13bc630423781608,0x42f10460a8f076e3,0x9820a06ef2d81bb4,0xa7e537297c66d18b,0x94ed2980c0b19825,0x7920b025f1937985,0x2728f945e1b0a1f0,0x50a78b0a0f2dfbe7,0x301ef0580775869a,0x8c31b3304ee41a30,0xc693fc0b85434031,0xa30240180a004302,0x42191220d1551128,0x518093c0c050a8c3,0xc300906e018dd58,0xd31919c6420068,0xc0d180028c2d06ad,0x41ab53666100d8c0,0xd829f06c11890552,0x8341a0d068d85028,0x376d6527b93bf1b8,0xd23fe175c41f1eb9,0xa8bdc9b8d1706c6a,0xe6f3a92c9ce4df0d,0xea1bc29bc935c99e,0x686dc2bf2849cde4,0xd263e1793453561a,0x6a3025f8c0d18634,0x96e8680018dd5803,0x170a00430242191,0x220d15511285180a,0x5c00285461861804,0xa0068c31a0d19080,0x1a3000d18d257814,0x605306ad4206ad4d,0x2538c3036091c406,0xc359b87f82a941a0,0xd069bc834d24f8c0,0xd18d141a6bcd61a6,0xd492e30118c31a48,0xf04ee463490e05c2,0xa104a00c0918d180,0xa00430242191220d,0x155112851808fc00,0x2854618618035280,0x1a6323f8c00c690d,0xd0801a3000d181a3,0x298356a100d8c00,0x6b506c11b8902aea,0x5814f528341a36e4,0x1a0d06837623beb2,0x91bf1a467dc9bb5c,0x4171e79a3afc6e34,0x5c45f0d8d3cdd461,0xe1bd4364bd453451,0xe22f3435e4571652,0x279bc9b85e4d14d2,0x23ac34d460231863,0x487e0d1908250060,0x4ee4018d21b8010c,0x908644883455444,0xa1460227000a1518,0x618602d9085e208c,0x611909e107c63042,0xb8160069b0466b1,0xd38e608288d88c6d,0xf2d35c0ddba88c81,0xf39b4d6532994cd6,0x58cc1188c40f206,0x9e0a031620e326f3,0x47a901e1b36ae3f,0xf1fbc14062c41cb7,0xef9cc073c16019d0,0xfbd6487ce3df080f,0x5d72101e7a146a84,0x62766ccd7223e41a,0xa7605018aa37a461,0x34d13b5c840551b,0x10b1cc2c5fe2e715,0xbe03d66851889d80,0x51eb1c806f81401,0x7f61e38efc76f8d4,0x5ee667c9b8d1d7e1,0x1e118e9e766e370d,0xfa46231a39bcdf7c,0x97331cf8b7c55fa5,0x7c6f2231cb9a19fd,0xdca6f26bcf48f934,0xd02b809400d18006,0x8c0d190801a30c68,0x14605306ad4206ad,0x46181b376203608e,0xaa5068341a6f20d,0x366630346345069a,0xf35964b020843224,0x2190a0eab01c7a9d,0x8c68e1d13b918d15,0x13809e16086448c6,0x8c89033f18117ba0,0x512851807fc00cb8,0x1402c61861891bf9,0x229248ac56377271,0x3891592c91637231,0x452647a462e14902,0x78ac98d8dbe37a46,0x4c8f12738dec1ffe,0xc959ef587df063f6]:=by decide +kernel
+theorem a2:Q 32 [0x6dae41e37,0x1a3bde9b8b65b41e,0xcf31d9b83783f375,0x3477a9edc378d419,0xa3b41a2c4729a69a,0x3b34764e27c9f492,0x7d15932b27138915,0x9ebc5781f959e9c9,0x31be1d93e8ac572b,0x273cc77876496ce2,0xfab66b73993a567b,0x5ed89ba9b09b0a2,0xcdf436686cdd4b62,0x3c611de2c30d96c0,0x669ad168b0dea03d,0x4368301c2031dea7,0x9f01b0e11d86c371,0xb3cb9e3cf0f0fa77,0xf3bb9dbcece75f3a,0xb9d3ce8e73f8d9cd,0xce5e72711dccd763,0x8dc6c4671fc1f9c5,0xc06233878ecd64b0,0x19c1cd64b35a2d16,0x6ff3539a7c066b33,0x7985cc1e033596bc,0xb0fb6b9078dc68ef,0x7a6ed4b68334dc68,0xef48cdc1b37feaa3,0x1d86f1a833476833,0x7b8ecdde2394d34d,0x1d9a3badab5b373a,0xbe80d5f4dbeaeaae,0xaad6cdaf5bc0f80c,0xd9f5b3639aff5ad9,0xadf55754580c97a9,0xabc064bd4d4e69fd,0x5463bd4d0e03d4c0,0xe5df01eba9ce5d65,0x34bca1b9437282cd,0x1f2fbab0ce6b3598,0x6ce61b9416c339e0,0x7c06030dea687d49,0x64b0d97ff49fa82d,0x860333f86c360b1d,0x86ccefb6b9063bc6,0xe3477bd376a5b419,0xa6e3477a466e0d99,0xbcdd4d1dea6671d9,0x97c379078bf1d88e,0x534d347668ee5669,0x95cd7d993cdf5066,0xfafb35f66991cc7e,0x83459a6374198bcd,0x41cadf66a0cc4e61,0xf25a0cc2e60f4198,0x1cbfe1b7d97ddf64,0xb41e2fc76232e7be,0xdf6fb3d9a5ef3446,0x5e735f66becd5586,0x6fa035988cd6188c,0xf6fb355b99ac3018,0xc465dfd2780d561,0x80cbae2311973c06,0x4b25becc6a8ec465,0xc7db5cfbc6e34778,0xd1def752df96df1b,0x8dc68ef48c365af3,0x750de519a3bd4b4e,0x6bedf72e19cd1dbe,0xcb3e68ec77b6ba1c,0x68ef7a6e377ba965,0xcb1f8d1def4dc6e0,0xd961c3723c4b3750,0xde3195fe1259afb3,0x1c268ec76b604108,0x6448432142086448,0x432246a0ca046a76,0x31a8b44ee41ab0c6,0x8a89d23168c08cbd,0x289428c27600140,0x2c61861a6a30c577,0x2b78c31a56704ee4,0x1a30c6957c0b855b,0x412818604ee4018d,0x23b8140086448586,0x44883455444a1460,0x27f000a151861860,0x64975b62d62aa2d6,0xa0c0759ad1f3a1e,0x3c5502850456ad4c,0x820341b051208a83,0x769ad326f2080f52,0x5a341d5120325822,0xe1533689dd14ca62,0x82035aad50ab5070,0xd0aae3294d998c77,0x28363294d2a78170,0xa08964bac0a50d93,0xdc6284aa502ca2c1,0x7be877e3940a141,0x15a835f52c56518f,0xa92a24df60aa5826,0xf520b1552a950aa5]:=by decide +kernel
+theorem a3:Q 48 [0x920da36d4,0x36890890806d0a8,0x368db52ee1668909,0x6f4101560fbb52ce,0x6fb25ad43695f0,0x835a86d2ae1f6836,0x7680c5a94f0532,0x98ab50286c501b01,0xc4c00f01436280d8,0x1406c924927d0192,0x1b2728c917124920,0x34a3a4fc9c29243c,0x480c07b5c28ef0ec,0x925ea937d4524978,0x61b140713c1b27d,0x518ac9c49c4e2456,0x2bc49c4e24164b15,0xa4bf14596d24f876,0x4c8f0ec9f718dead,0x9cc9d2b3d82f657d,0x48fa45f7a6fa90f4,0x83ef70ef7b877bd2,0x7d51abbd377bb61d,0xe158af12713eec69,0xe5f2b2938d34dd85,0x6aabee6dd1aeaeaa,0xeaa80d09e2b0192c,0x568ff3fb9eff515e,0xaaea77fd407a80f5,0x45a3dd1dfa8ec068,0xe7d4d1e0346f92f1,0xbfa995cbde03d752,0x6a7bd3517bdc3bde,0xe1def49deabee6dc,0xddb6ca8af12de276,0x34eef95f65271a69,0xbb626a35cd37dd5b,0xecd31a19cd41fa03,0xd067ef36145e28cf,0x41cacc66c276f3b3,0xc28b463a2fd066df,0x34b86d063b4188cb,0xcf098c768345b88d,0x870a2bf0ce8a77dc,0x24d4f7aaa27f7b87,0x7bdc3bde93bd571b,0xeeaf6d9515e3b13b,0x1a75fcaca4e37d34,0xddb6d73ef6f7d376,0xa5bc7fe371a3bd23,0x1da25cdc1b3ab9ba,0x9a3bd4963bcb786f,0x1afb3476fb4478ed,0x10efb94d34d1d9be,0x8ef5de4b0f7aa92f,0x7a6fa87f43bef77a,0x3b437ef49cae376f,0x7dc3bcad6e57b13b,0x1a74fcaca4e34d37,0x6d877ae31a19f1b8,0x77bd1dea8073f3e3,0x71b8d1def4367473,0x750de0d9a3f28cd7,0xdbee57db0e5c339a,0x3b34d1d9a3b2587b,0xd5497bd37d42fa15,0xf7b877bd272b8ddb,0x6f476a9ffcfbfb13,0xb1a73fcaca490f1a,0x69babdbd158ac068,0x4f54064b57d25a11,0xd07eaeaaeaa8ad16,0x4b8d9f5c465b15ac,0xc47a9aec7a80cd9f,0xab0c07a8ecd68b41,0xba0bf51d80d16827,0x40feac301a2c978d,0xfd4c8e0335eba8ad,0x2ecfa2b158ac568,0xf1596eb68073ffc,0x6d16b3b996c762bc,0xfacf30eb3f4568b,0x25c6d665b15acd66,0x5b8d96eb6735996c,0xc7eb35996fcb2f8e,0x27f7c5067efc4468,0xbc7d45e47f1ff2b3,0xf39f7e367d78de28,0xb45a0e56b3c4471b,0x118ee367cf419b1d,0x673b41a0cc5e2311,0xa0c7683bf788ee62,0x37992f23e5b72c7e,0x3e3ef4924f7e5b37,0x6db08c96b3b9e1de,0x31be1def446b3c51,0x68bc4ed888ce3e69,0xafd6649a69ac3376]:=by decide +kernel
+theorem a4:Q 64 [0x1b52492a,0xe376f70bb13a9541,0x66ec2d3a9cc35563,0xf962f89648b89350,0x728a4ac3f2a6cccd,0x171a0924824824a2,0xa05028904504904,0x945140a050a09209,0x2492c1249f500d18,0x1a6d832ac09285c2,0x822b24868168aa1d,0x6054aeb024ab5220,0x8a08ad2591cd0a89,0x24901921b27139e6,0x48a492c9f406ad75,0x5b9389c480c96032,0x5e1deb87fc3b2546,0x48beea9efc03d49c,0x1b0d80f0b89a9ef5,0x5583ef4d45ef70ef,0x7bbd1d93bd571aae,0x7db7bbddeaaacf55,0x7ec4ec6a79f2b292,0x43c69a6eaf6f5188,0x80e2b0901db0180a,0x6e0a880e2a880d14,0x4068abfd54f01441,0x1608d101a2034406,0x325a20301abdc1d,0x6d52383aa20306d0,0x51045459075b55de,0xe440608ba8a8b24,0x92c1b4a62a2c8228,0x2034906d1a1b573d,0xa9121b0806f76adf,0x42a0da36d563854f,0xa0db44840558436a,0x9dc42b50da8fc684,0x76b50d92c18d06c5,0xa9df1ada9b053298,0xab51801436280d8c,0x3605018a0360389,0x81406c925464b0c9,0xf536486d5be4e254,0x64929b55faa5c9c4,0xe1492182d37b5c3b,0x24917dd53afb43fa,0x8a4e4f06c36282e2,0x785ca346068928a2,0x8ab5d1567a28ab1d,0x10510557e88a8acc,0x925a2b356e70b9da,0x2a839159822ea2a3,0x1b24868acd159a2a,0x80e168828822a31b,0x44568acc18dc2d45,0xe0a85d14ff830b05,0x104546360a5df01e,0x2a31b0450528e925,0x5ba557aa9d054fa0,0xdb44cec961054ba1,0x546d630b59c2d138,0x202ac0470b533811,0xa9d8c231dad67787,0xf0a0f49f710b1a16,0xa8f10bc078ab10e0,0x25bc0a3d630c5781,0x40628f580e260509,0x3f04904904124124,0x1251050281448228,0x2492a304927d4406,0x8acd36c1250b8504,0x924860920924fa8a,0x28144e42e1412502,0xd152fac0a89d6049,0x49bf48a67c114159,0xa4b239a1512a8754,0x6a7f57d01aaa775,0x7557554535a9bd5b,0x980c96b353388f55,0x2feaaa2cd68b35a6,0xdf51d80d32fa8ac3,0xd4d7a80d31fa8a03,0x25ea9670180f5175,0x52bcbaa93e5f548f,0x286d47f286e50dca,0x2df7d46f2fa6b517,0xcee56186d44e0396,0x461b259ad36e1b1d,0xea95f018b730d9ac,0x3698701ea1b0da55,0xc06286c761b1437b,0x6b8c78dc68ef7a3b,0x50f9a3bdaa85d41f,0x8dc68ef48c76a073,0x706d35e6ea68ef52,0x58ef2de1bca335f6,0x68ecc7b271de5bdf,0x72e19cd1d9a3b347,0x63b24925464fa032,0x4364e2712292a327,0xd01a7fd3ee4e2712,0x3c3380d32f877aa,0x57f0a3bd534f807a,0x938361b01e1728ed,0x96a7be279ed4dc26,0xd96a77e14e14d3af,0x5b4d70470b4e7ce,0xd38f15b4d70b85c1,0x194d37e531620ed2,0x4d64bb4d66b4dbda,0x6bb4d769aed3594d,0x35f6a69ca7ad0194,0xc5018b6f0c925dba,0xea5329a5fca62dbc,0x329da94f298b6f0c,0xa62da9374622038a,0xa29b84a30929c060,0x3a1f82a2038aa24a,0x2b344068c2e028a6,0x7c11608d124064b4,0x406034cba2034406,0x34c783a94d30e0e,0xa880c1d4a603045d,0x4544d6492c129a5f,0xc127022ea2a26b04,0xa653151358228203]:=by decide +kernel
+theorem a5:Q 80 [0x24ef4127528,0xaa0e468396072277,0xa08b850490492690,0x4925105361c14092,0x89cd770450490494,0x4568d2a904958125,0x22d1740b35d024a2,0x4115321d2208a8af,0x9d244a150a890a85,0x51446360822a0582,0xb14c5406d6f0ac54,0x64b00b56994869b,0xca42b118aa2d9f55,0xb2f199e0a3006059,0x2482c11aabdf86c6,0xc7cd1582ca2c1192,0x8b922d7e0b058a83,0x41a9361e018d001a,0x32c41b1ace2906c3,0x48341b0d231ad7f1,0x4834343c26638c96,0x66ccc206814463b8,0x3608c482c5eb8c01,0xa05345181a0dcb57,0x29a28141bbdd492,0x4b5dd5de9bbdd89c,0xa82cddb616955a0f,0x997f89ca3245358d,0xf9594555178dcb57,0x345c2ef4562b01b5,0xbd50192d5a4974b5,0x9d5d55d55018af03,0xe03258ae925d26b8,0xd96eb60311ea6b62,0xfea0360feac301a2,0xf5a4d68b6afb55f5,0xa4068b6a7b51c068,0xba755cf80d69e6bd,0x75cd3fd4924b4df1,0xbb6d8961ea4464b5,0x9d3a9cb97cc3a715,0x9e2ddcf13893446c,0x573582eb3119a6e6,0x19ac3db7ba924957,0x1bb6d852647a955a,0x5e0ba4da72e5f0b4,0xaacf7ccafc4e2453,0x589f95607caae371,0xb85dea2d2746945a,0x3e8e45168ba28b43,0xd105105a0e88a8ac,0xd66cff45674d288a,0xd159d34a2b315e07,0xd1a6174a2b306945,0x9ee09b0b62383916,0x3826bddb3bd1156,0x62a2aaa0c2c164fa,0x2080f764b4450616,0xa2bff0454636b35,0xe782b8f05670b141,0x14158f82ce706905,0x9be0e04166bb33c1,0x4cc70502997e08a0,0xceefbecb70753482,0x5b07534c2e370ba5,0x52082cb7735482ca,0xf4ac2d88eb02b875,0x7dfcc30459d8aa16,0xa535325c15a9b330,0x4550b50bc078b0b5,0xe3a4b7f57df96e68,0x542a58bacb2c8141,0x43227329c642acb,0x25b06914ac0d586,0x3695b7a0164f84c9,0x744e190a187e0118,0x1577a850577e00c0,0xdde8c051861b0a36,0xf41241241241c082,0x4a20a05028904504,0x926460e269049049,0x46b68d2a90495812,0x52a8b01d60570e89,0xca304524548a0513,0x91208a986e910454,0x576e92250a854481,0x18a591ec878c7f1a,0x8c771046378161a,0xc530466b633859d3,0x4c119ad8be299489,0xd88d8af290c4f84c,0x2d88f217216c3f61,0xbc1181668b3823dd,0xb0be0a23161a6c8b,0xf782c4188d75f22d,0xde08f76b4782c162,0xc2a154518a8d068,0x208a81656c530901,0xb09c02d5a62a0360,0xf85652182f2907b5,0x581e8928b01e22bf,0xf90b05180302c362,0xce0b28b0464ac3e4,0x5fbc2741608d55d3,0xc9167f0582aa2c57,0x1c57debe711e4f11,0x446bdfc57af8aa7b,0x41c6c462a2c468bc,0x7f6838dab8a0e271,0xb14471b5e7a0d78e,0xbbf5dba0de683155,0x1446b0f5506baf54,0x46ba7556de0d06a5,0x34603000d194ac,0x1b173e2906d348c6,0xae5c1b4d20d14834,0x2e3c02d2e1c25bf8,0x40d028362cc45bb8,0x9058b6f06e5b3814,0xd141b81a05345028,0x3762495afe376d96,0xaf852708d69eb335,0x87987b615860b59e,0xbefdcf1389648a68,0x8d68e6acff0a2359,0xbb0d65e69b85cb27]:=by decide +kernel
+theorem a6:Q 96 [0x2081,0x404302194300804,0xa75d74fa4920287,0x778a52ee63f0286f,0xb806f81512890410,0x820820aa24429908,0x2b2008001cc001c,0xae00185cee7cb972,0x4c6e28bb9c2a4082,0x10c822710c2083b7,0xd05820ebf408055c,0xed7408003b3c0180,0xa29b4a5bcc5e28a6,0xb7bcd7638a2c0200,0x808e875fc1a46448,0xe4f1009199249248,0x28ab8fa6d75bda96,0x7145b5bbf6835c51,0x5111504c18c10408,0xb209823a0888c863,0x324925924920a2ae,0x1e9d5d5faa57c517,0x50678a2a22026026,0x8a881175388098e,0x9f041ce232393e2b,0x88722ba490dd2692,0x4828ab7fa7574bea,0x957145d5bae28a84,0xc090000021912,0x420d1511403603,0xc36218c30028a6d,0x2033138a28a29bc8,0xa280000b00009248,0x600416536987e3a,0x3e0b1c3f018f0500,0x2c00000920806,0x19030030030020b,0x29b4c2f1d0f058dc,0xf810782a10004801,0xcfe000039ddcdee6,0x701cbe8072b84239,0x3c49240e47c4301c,0x7f80d800e271455b,0xbd294f307b8ddc5e,0x28ae176e38a28000,0x20005249240300,0xc81801800e270008,0x2ca4a660782c1636,0xfe02fe0a84000000,0x4000108a08200,0x18514da4078bf1,0x453728e683fc5140,0x4a0068c06001a321,0x346068000a30b4,0x6d6a16a100da141,0xb1c3e2385c482a94,0x1a6814d141a6801f,0x6d65707e37726e35,0xc0f85d737fdbee6b,0x7bf1b8d17379c36d,0xdf3756eb86f50d92,0xf514d6e7b71cd6df,0xb6dc597366e51f93,0x4d1793421edaf249,0x571bb6c3bc2924b2,0x6954960ba4da7369,0xf53bdc2d2ab49f33,0x9f1389344795955c,0x6e37604904904925,0x1050281448228248,0x24824924b07134a2,0x2b46954824ac0929,0x140ac0a241152a8a,0xcd606fbeb024a272,0x8c114915323d2208,0xa8afbd244a150a89]:=by decide +kernel
+theorem a7:Q 112 [0x219a4510ca24,0x208208219869a099,0x3d8551545a7b0882,0x886442305460cc38,0x2f006600028a4b09,0xc936b8a28a288f91,0x454a007b0013090c,0x20b07eb808992,0x111585fbe2480320,0x6548630198028aab,0x7c066cf1451450d,0x3f228a1200084469,0xa11fae020556ab10,0x3f3c00300c8003f1,0xc000019c16530b36,0x3c160b033f1f7f05,0x240010a0c81080,0x1020004000001e9e,0x143edc305e1afc,0xa051c814104104b,0x61309a05022b4084,0xc14c8cf05e0a2466,0xa0502334c8cc144,0x82810984d04df2eb,0x46924f471453dbeb,0xcf6c0f4cf9adc514,0x51432fcaac449826,0x3dc104169cc3304,0x86d55896cd199248,0xac9249051580f480,0xdf4e034cb8a29af9,0x14555880980e7041,0x47cf880f769eed5,0x5896be5e33090e48,0xf3f86e90d8649159,0x24828abffa406f8f,0x1a63c51430fc8a2,0xc02011008aae0d1c,0xac8c891e7e248ac,0x8049249051617494,0xdf0e534c38a28a29,0x4c2fe28a0000009e,0xfe02082124100840,0x6405401801801059,0x494cd4f1eef0582c,0xbbc1508002400f6,0xf00001ecef5f7ab8,0x33403d3c27a388f,0x3f904900ce12181b,0x1b001c4e28abf7a,0x52fe69f79bbcbc51,0x42de167145000016,0x4208000000330,0x20b292999be3c9e0,0xb022f0582a100c41,0x2210483d80000334,0xc8851cc0082b2110,0xc844906033184230,0x198c210211455690,0x1999c51451447c8a,0x2924aa0b3d938864,0xe255246673c4e261,0x872a4ab867a1d886,0x28bed2a332f8a2cc,0xf914500000200081,0xe3f240001806400f,0x17003c3c082ca6d3,0x2bc160b1c1f01ef0,0x5420940c01380c00,0x432246010834573c,0x1c45541824c073f8,0x30d88630c301453,0x690d993c514d77f9,0xa0ef145000c00004,0x6408edf820d24003,0x20397c01805400a8,0x1dee04162e7ed32,0x3c160b1bff01cf05]:=by decide +kernel
+theorem a8:Q 128 [0x8323ce0,0x981a6828ef84102c,0x1beba05a68140a05,0x697d74d39234d444,0x9293d7d27378a2ce,0xce5e6b8779ae3ae2,0x8a6b10b8a2924b4c,0x98e7c71c9d1bf271,0x20b2636fafaf89c4,0x8cda6d32635fa34e,0x3369e7bfbd5f6733,0x8a2a71ce4f19f8cb,0x8a28a1c41e28a940,0x126001988c780020,0xd31832066108d310,0x6624803230198063,0x8c3c5fc072f8a288,0xd8be6bb188e0de28,0xa231038a2a8bba04,0x108208208623321a,0x33c8272b849c633,0x4066080401980000,0x3d3c5144716f9db,0x15c4671f11f228a2,0x8a8040a8108b3821,0x9422be8021cae108,0xab82810144bd2492,0x7a3a0288a78627a6,0xfce2e20ce0501ff0,0x2aac44982608a3c1,0x227e2055df5c6713,0x70cc0338d355aac0,0xce44be34f10e3324,0x9221f2491e7f2393,0xc51588f49ae24e6b,0x4db8a29ac3de28b2,0x80488f82b080291,0x1792443e49222605,0x8469a5008d380469,0x8a2b0fe929a6bca7,0x4714529879c5145,0x1601044110491040,0xac8c882492492482,0x8ac37a6d883da9a7,0xb607e28b6877c514,0x580010904015,0xc001980e3f003,0x91e0b29299c3e437,0xe0b03af0582816c9,0xff10c121ee2086b,0x2c10466b877811c,0x118804704147ac47,0xe7823b4d72d9694,0xed299ac0b21bf0d7,0x35d6479bc4188de7,0x238de0a23160b21a,0xf3b867c31e17f0b7,0x857c29e13f097847,0xc21c0707f83b8a23,0x1188e0df3b1188f9,0xddc19c062cee0bf0,0x5782788cd62335c1,0x1e07e03259ac511f,0x28b11c09deeef2f1,0x1dfbd16f27743b8b,0xc462f2031606f02f,0x160004208000,0x391e0b29299b,0xfe409e0b039f0582,0xa100030246048000,0x430246048420d151,0xa2aa0c0663072381,0x8618618514da4366,0xf71453603e6871c5,0x149255c612713895,0x7184e789c4c30e54,0x957391f4243d8517,0xda5466ef14580bf2,0x28a840012a800620,0x651cc1ed0010564,0x27b807882482107b,0x6486308038c21000,0x5155a5366e7145,0x1450dff228b00000,0x4004a49041081801,0x807ff80f6f003fdc,0x7f7c16525336,0xfc160b036f1fcf05]:=by decide +kernel
+theorem a9:Q 144 [0x502,0x8201552b4021560,0x1834055901541525,0xce0c050aa952cf49,0xf714542af52df429,0x24924fa0324364e2,0x728c914924072d79,0x679389c292430180,0xf6b9463b2491547a,0xc41f00f514925e0d,0x86c501e83f28d468,0x4000c09000240086,0x448011222662a228,0x60c21036180c30c0,0x514da40679f14514,0x5379145800963a04,0x812bf004adc00100,0x8120040948100000,0x5028a61e5c433,0xc0a04fe051208022,0x92209240ac8d310,0x4124924145647d36,0xa7bed957db0c7145,0xb44ee28a8010a048,0xcc40041126849,0x3384412504008a38,0x82c1590f4c,0x4f3c85fc1609be0b,0x54002479c00008,0x209538000129f000,0x4165369e3e43fe,0x4a5e0b04cf054204,0x980a818800064621,0x2680082b2149ca3c,0x4124108646123718,0x4a1c000014563fd2,0x9b3c3a6e4fe28a2a,0x712f8a280000a38e,0x4041049dc00001,0x80020b29b4eff216,0xf0582c12bc150800,0x6502401980000aa0,0x204a080000000a0,0x514c3bb885781409,0x3c0b00002c000108,0x2080660000000082,0xca6d3b7c853c160a,0x7e49be0a84126700,0x90000047fe3bf1bf,0x231e8292f84244f,0xc4124af20c06003d,0xbc09278a2b1de94e,0xf9d9e1ef09f14592,0x3c8fc515080091ba,0x480930000314020,0x4a080000000a0514,0xc3af884b8140a5c0,0xa00002c000848bc4,0x10489c00300d3000,0x1a600121f82ca4a,0x6757908f82c123c1,0x60a80921700483d0,0x2400240e00400409,0x410000000140a298,0x74f108702811f815,0xcd128a219448cc8,0x6108ffa081289033,0x4330d34e32465157,0xaa2a8ce3ee15611,0x510c8198c066a90,0xc609b0007b380e77,0x14511b19d39e7371,0x1c7bc5144621f145]:=by decide +kernel
+theorem a10:Q 160 [0x2220a288208,0x20828b208c622017,0x1560ba3188a55a45,0x2051045059ce0d03,0xc19d382a57145046,0x5e08a88831560815,0x8116413047411118,0xac55589c66333456,0x68ac924964924828,0xacdfa75a03eaa4f1,0x45d464e28a8a2462,0xac4d0409c84a9140,0xb18aa8204cb3e741,0x2d14278e0a15844,0x8a38188000048a2,0x8a2b35e99673e28b,0x28c7c51600244049,0x3ff0240cc93f7124,0x93ef024924145667,0xd36ce5ed5238a28a,0x2da31714544404ab,0x12acf9e08119eb8,0x80993bf05139c464,0x89fcd2486c566924,0x922a28acc7a759c7,0xeaa3f145d67be28a,0x820b2092e321a28,0xa054f5c140a44925,0xcc140b20b40a551,0x19ab82f4c837d758,0x165589ac0a6d2ad2,0x20a292493a9c5167,0x6cb79dcf3efbea37,0x1459d8c1c5172be1,0xd0678f3bf0517182,0x1980111560820880,0xa55a752983ba7c51,0x6173b785d30b9bfc,0x2d45e28b0b17f8a2,0xa20220a28828f4c1,0x4a31511560820e6,0x82082411144bd14,0x4a2903a34411419d,0x782caf066ee0a89c,0x514117b822ce9e5d,0x659cfce5e50dce3e,0x50dca1b9c3ca2eb2,0xcccd737f9dcb730d,0xcddc062df7e461b3,0x586e268bd4372f7d,0x7517f61b3586df0e,0x31759b786c36e97,0xdc4e261b1437367,0x15e2a90f18719712,0x71571866bf34f059,0x29b86199792acc3c,0x95486ac47c984994,0x51594f4a8d43e28a,0x2efe4515108a7519,0xafc082289452c0a2,0xc848144e68cc1ed4,0x524594916411419a,0xb83482a17045173f,0x208a08a9208900a9,0xa7a2104b4c9d28a5,0x529a380b2016482,0xc94cfc0a290a0f14,0x502df13370281492,0x55c6127138954984,0xe789c4c30cc7f2b2,0xff255d117d0ec28b,0xed2a35038a28b5f9,0x1454445441041062,0xaccbe08aa3327111,0x889cd598fc910f91,0x5924562b15924545,0x1593f4eb31714516,0x7f228a28a0892881,0x608200b9661e0893,0x740940a049965fe,0xa443d4954514952c,0xb29451592f486e5e,0xe28a1b1638a28a2f,0x2c3a0f2c18a82198,0x112d041115a9db5,0x1145465de8d28cb5,0xd14ff8a28adf9145]:=by decide +kernel
+theorem a11:Q 176 [0x6d52f,0xa93d47f1b517c6e3,0x73efadfd67e14478,0x4750f9d9bbdf4dc6,0x8b7311d1bcdbefcc,0xde5bfa5725dfbf23,0xf8534466beff762c,0xb7ef34d7639ac361,0x9a29af3041c102c2,0x89081241242ab10,0xcac46448c890802b,0x2008006200117700,0xc2ea83e69f927c7,0x145dce1404000210,0x328620000aa7f80,0xa7b8000a778005,0x14e70d3787bf0281,0x47205d89269cf8dd,0xb6a6fe149c23599a,0x3ba76da47482cd7b,0x525e2712c914d11c,0x5bcd7db80c511e6c,0xd34d158785d4d742,0x108240240000033,0x4c88500160ac8448,0x449060c8c2100663,0x5155a4067b714,0x514511f228a94021,0x210480004160ca2,0x4008484331512402,0x2be00ce118654863,0x19c382f00515569,0x780cf5e28a28a38f,0xe451520410864322,0x420820b0c8908601,0xc02302aa040180cc,0x30c30a29b4b6cf,0x4e28a68e1cda678a,0x2ed4924ab8ddb6f7,0xa4ea55059bb7b4e,0xc2d2ad17f4ebf139,0x4648a6c53f2afaf9,0x4555178dd4c7345d,0xefa23a0ba0820ba0,0xc64118c74631d558,0x96a55a55a48aac51,0x51693a34bf468ae8,0xaa1c516de4515d10,0x630c0ac104646304,0x85da4388ec56430d,0x29e43199a52de690,0xc924564924828ad1,0xfa4074af01a9fc51,0x46cfc8a2bab118c3,0x4a74318504154eac,0x4630a08527d05884,0x31768fe83a0451c0,0x3d8001cc01451456,0x8bd2ad13c5146bfc,0x8a2c02527c4404a3,0xbaadd1244fe0d232,0x201248cc924920a2,0xb43e9b688f6a9dc5,0x16d1abdb49714504,0x18c825921c082082,0x4596502ca642052b,0x195626998cad066a,0xead687351491249f,0x3e90a2acd9fe6ba4,0x79ad4de28a6be451,0x690ea8ff47755855,0xb29d65255bac8451,0x1957068ab6985581,0x22ada73278ab55ba,0xfe5a28b0ba617437,0x85a99c5161634785,0xd1bc515d01d05d06,0x519c10cbb210ec85,0xdc038041041edd11,0x44bd5a92213b5f2e,0x28a8d17d167ba342,0xf454be28a33fe451,0x68aea80d5a2780d5,0xa23abaabad0fd514,0x6adcc064b59d0dc,0x47ad0bf514474270,0x192c9603d4d7acc5,0xc06031497a9af501,0xbe3c064b25eaeb70,0x18a6ba0fea2eb417]:=by decide +kernel
+theorem a12:Q 192 [0x940150480150480,0x199353f0484066,0xc8c420ac54404c49,0xc819033182a30198,0xa8c1514511b57f5,0x41beb617145d480e,0x28a492ae29327138,0x915e2338d7e389c4,0x8cd2795255c33d90,0x7d88628b336aba8d,0x5f60fe451451528,0x420900007b05b08,0xcd12100214cc562,0xa24224863221108c,0x150230e210331087,0x7b8a292d4f2504e2,0x8a28a3ffe4514b65,0xb66572b2d8ccb760,0x72db2cb2c8ccb7a2,0xf71b2c8ccc77e74d,0x98c663386bff098e,0x2fe28b336a3e1fd0,0x3e28a28a3f7e4107,0x3aea04940a041241,0x39a55dc5420e2b03,0x8ac09cd02b028140,0xa75657d1e5a49242,0x8a0bafb82e981a05,0xc5147dfc8a2ba1d7,0x605150432088ea04,0x4453a956ad14546b,0x9e8d28ab5d1af78a,0x28f9f9145741c502,0x4820a0502882ea75,0xd76bcee840a0ea0e,0xcf1f9628a28a8d71,0xd1a515678a28f7f9,0x14542bce0a010c10,0xc0864201205577e7,0x7e9d4ca49240515b,0xf14ab1d01e0503d7,0x15d70282c175cfae,0x3aa0badf82e505cb,0x73058a2359aa4b25,0x82c46b394160b16e,0x6aacc473b79abcbb,0xf764b598b288e555,0x545dce5777eed862,0x3165165adb820820,0x805509d00c80aa82,0xac030680aa019557,0x6028554a55baad7,0x8a2a1e3aa97a1520,0x8119023207148104,0x105563c140e20ba8,0x1a3f820020b04553,0xc100a150aa94aaf1,0x4543bf552742a000,0x188957f08015a715,0x9f1055bc0000c056,0x5c00041652aa73fb,0xc160b076f2a3f054,0x8106b1e1044e0821,0x577411382147700e,0xabaace81000aa3,0x8006c43030c0514d,0xa553e7ef14536b0e,0x6d45c515d7655fc4,0xccabb881a704759,0x8eb31d8ab69a36c8,0xcc8336647ebc8cb3,0x20cda753f906723b,0x7e4145599f5c5145,0x14d63a735d43c514,0x925505d5bc9d5672,0x7123324677d7c4c4,0xf132b4f2b2ab8679,0xf9fb3b5c516674e1,0xfeabe28b331cf8a2,0xa5557aa78c51210a,0xa3a08203369d4fd3,0x206633416082aab6,0x9855855cd1e5ce30,0x198c191800fc701d,0x9e28a23a551e7cf1,0x1d4dc51446397145]:=by decide +kernel
+theorem a13:Q 208 [0x8401260,0x901b000000643219,0x4004158c88248301,0x98c1ffe3001fee00,0xa288e94da2fc476e,0x714511933c515082,0x5006048048c00086,0x48c06422862a22a,0xa0c1ffe0493c07f7,0x8d88630d80a29b48,0x6d16e28a6db7cd26,0x38a280906e018d00,0x1a63233a10034034,0x6000a30b42d41ab5,0x36dae100d98ed9e3,0x924706cb6389055,0x2834014d141a0d02,0x8376d65b5fdadf1b,0xb9cfb9b8d25bdabf,0x5d627aeb9b587c6e,0x345d6a70dd25cdd6,0x7be1bd436a3b4fda,0x5f0a6c9be47e6bf9,0xed1e2cb9337934d1,0x7934536d0e840012,0x2104800002141947,0x3002103321124012,0x600c246e30840145,0x56901a27c5145149,0x7fc8a2924ab8e24e,0x2712a9389cf13898,0x61ca92ae917e8761,0x45f6951a25c51495,0xfc8a2924ab8e24e2,0x71243549c4e789c4,0xc30e54957489f43b,0xa2fb4a8ecfe28a4,0xa7e4515080018123,0x240002181230242,0x1068a8d155060d31,0x8487c01861861453,0x690da23c514db3b9,0xa49f145249571849,0xc4e25526139e2713,0xc395255d66fd0ec,0x28bed2a34438a2d9,0x9f914524957121c2,0x4e2712a9309cf138,0x9861ca92ae90be87,0x6145f6951d97c514,0x92fc8a2a104a00c0,0x9181200010c09181,0x2108345468aa8309,0x38c06600c30c30a,0x29b486d0fe28a692,0x3cdb2b8a2924ab89,0xf1271389549c4e7,0x89c4ca93ca92aeb2,0x7e3dec28bed2a343,0xb8a2d91f91454a00,0x98400020b18455f,0xc042430d8fc48449,0x86121816370210,0x300330051556b780,0xd09e28a28a42fe45,0x149255c61219389c,0x4aacb2ce2712cb39,0x5255c33d090f6145,0xf6925a11c51484fc,0x8a2c000c000255dc,0x2820d040c8118f00,0x32000a8180b17802,0xc0e0082c6b3da83f,0x82c16107e589e0a4,0x92ae309389c4b2cb,0x2ce2712cb395555c,0x33d0bf7f6145b9d2,0x4bb0f8a2903f9145]:=by decide +kernel
+theorem a14:Q 224 [0x249249f5,0x460324364e2728de,0x649203af7d6bc9c4,0xe1492180c07b5c3b,0x270a3bd655f807a8,0xa492f06c36280e27,0x85ca342000910824,0x10a0ca398010,0x90c21990c34a7124,0x185dfc6108028,0xaad2035838a28a29,0x55f9145071049059,0x5d75024a0502950,0x7147384860b2b038,0xac0e28158c20a069,0xfe8139a754ffd1b5,0x249214505dddc174,0xabfd1fe28a547e45,0x15d12118c8463041,0x464632118c85dad,0x388ec8633349fbc2,0x6432190c564fbe2b,0x2192490515b3f480,0xeede0357b8a294ff,0x914542006e000004,0x28428e6004209200,0x545cdc2a210051,0x55a4077671451452,0x9bf228a73c61c61c,0x6e2f8ab8dd7f186c,0x7e73acfd3dd539c3,0xdd5ee9eac2ac9dd,0x585578f8a2b65e9b,0xa3dcfc514a5fc8a2,0x8000000404105cdc,0x18010594da8f,0x7972f82c16149e0a,0x84012609005c3c00,0x198c458dd014ef,0x82b27ee20920840,0xcc60c8c0001e2e28,0xad8fa55de8efb93d,0xc7c514a3e5171454,0x2007b04804802100,0x85622140045b8ac,0x8441240c88460c80,0x15003c3c5155a406,0x8e7145145287f228,0xa840000004112004,0x2098450000000014,0x536901e6dc514514,0xde4514110218e420,0x95e7558f08115a05,0x4a4fa8acb3e744c9,0x54954933a8a22525,0x28a2b61e90dab9c5,0x14364f70ddafc516,0x80420b8bc10,0x620001b005c3c0c0,0x24c000416536a35e,0xb0584ef96b78282,0x4824824828a22b40,0xa04940a54125320b,0x289c430495812502,0x81aefa270281253a,0x9139828a525f492c,0x2eb83e6bf928cf14,0x5dce150825001380,0x2180c890841155,0x92b8c19006030c,0x28a6d21bb7f8a29a,0x4e736dae28a492ae,0x389389c4b24b2ce2,0x712cb395955c33d0,0xec28b33a4976f714,0x599937c516000000,0x84820640129f00,0x3000416536a31e,0x5bbe0b09af2d8f05]:=by decide +kernel
+theorem a15:R 240 7 (p [0x38824820e75d588,0x2814082482ca541c,0x560715816502b028,0x140a752ad1bffa49,0x1cd214505df3c174,0xc0d25e28b3be4515,0x1289041c10409410,0x24a242ab10cac464,0x4840159004003100,0x198001385d7c7cd,0xa79524e28bb9c2ed,0x4fa492ae376dbd1d,0x9395059bb6c2d2ad,0x2ff503f1389648a6,0x88f2b28a4e4f1a6c,0xccd170bbd4201082,0x6110826121800002,0x1588651cc0084321,0xcc861bdf8920c25,0x7e3084617b718420,0xa2ab480d23e28a2,0x8a577e45149255c6,0x1248789c4aa4c273,0xc4e26186f5f95255,0xd7a7d0ec28bed2a3,0x48b8a295bf914542,0x94018138604e218,0x432246448420d,0x151a2bb05ea0c256,0xe30198030c30c28a,0x6d21b4878a29a567,0x36f3e28a492ae243,0xc49c490f12a9389c,0xf1389952795bcb92,0xaebc7e3dec28bed2,0xa34838a2de1f9145])=true:=by decide +kernel
+theorem safe:∀ i t,p10u2d2 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (A (A (A (A (s a0) (s a1)) (A (s a2) (s a3))) (A (A (s a4) (s a5)) (A (s a6) (s a7)))) (A (A (A (s a8) (s a9)) (A (s a10) (s a11))) (A (A (s a12) (s a13)) (A (s a14) (s a15)))))
 end Cp10u2d2
 namespace Cp10u2d1
-def R := chunk B p10u2d1 p10u2d2 247 9
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p10u2d1 i n := chunkSafe Cp10u2d2.safe ok
-theorem a0 : Q 0 [0x1,0x145146946144d44d,0x9a25b451a6584d3,0x513426896e5219a0,0x335134268d4fd427,0xa6572b36134270a0,0xf84d05d471b518ad,0xf7c57f5658279ad4,0x64b51eb8e37b1188,0xd03f12d88f12da03,0xe34e37b1188cfff1,0xd188cfdf13ef3e7a,0x713dfbdd4ef67ae2,0x3bd9e790cf1c877b,0xa7870b807a4efced,0xe995cae932fd5165,0x3e2b207157d75d75,0x4735ebaa28a28d2,0x8c21344d44d09a25,0xb451a6584d351342,0x6896e5219a033513,0x4268d4fd3af36934,0x2749d384ce7e1327,0x9a8ca6a315bef8a,0x3eacb02f35a8c96a,0x3d4d3407e9cb9b09,0xc79a5b84d2dc2680,0xcd38737f8623cd37,0x784dbcd84d199b38,0xce0fc066bf080cd5,0xc660384d3cd1e01e,0x133f33784cbe1327,0x9ea5328f158ff89,0xfeaf331f31702701,0xfd750998784c5660,0xe5fe5ee132ef09a8,0xc26a32e709eb3af8,0x1f3af81f5de5bf5c,0xe2b9a715ceb96ba8,0xc56132cfae72c7a5,0xf2bf2b72afc2f96f,0x9d7b8faf72a75194,0xfe1feb5de52ea328,0xfc2f2879a7d547aa,0x8c9fc9dd0716e4de,0x8326725f4192ba0d,0xf7d06fbe49e83d62,0xde5bd0738f4ce48e,0x47f3aefbe46efbf2,0xde83c17b87c27a67,0x22f7dfd2f9df2277,0xdf21f8b72179df20,0xf7df207c4fd62dee,0x3df7c7feedf5b87b,0x9f7dfd5f7c7dc7bc,0x79c77c75c73c71c6,0xfc6dc6bc69c67c65,0xc63c61c5fc5df4de,0x71c5bc59c57c55c5,0x3e5bc51c4fc4df09,0xc4bc49c47c45c43c,0x41c3fc3dc3bc39c3,0x7cd61ae19e18e17e,0x16facefd2f857853,0xcd384fd2f9ac25c2,0x3f11f5a5f087d570,0x7f9a7b9f9df07706,0xf067bb796fa5fd66,0x9cd60be0ae09e08e,0x7fad7b81b8179ac,0x9c07c05f500f007] := by decide +kernel
-theorem a1 : Q 8 [0x228a28d,0x28c289a89a1344b6,0x8a34cb0a2896e872,0x90cd019a89a1346a,0x7ea4cda4d09d2bbe,0x6c2684e1e1a8ca6a,0x315bef8bfeacb097,0x35a8c96a3d5d2dba,0x5b75d2dbaee2e9ae,0xa2ebb5376578aebf,0x3a33573dd37775d9,0x5e3c9aea25ba1f2b,0x1e8aa3a2eca8be8e,0x27be89a138d84d71,0xc2659e46e2efab2c,0x23cd613d56fc477b,0x5b71196ef6235afb,0xd88d69c464311b0d,0x67c4733bd88e677b,0x80761acbb0c86b1e,0xf8fc385f4572184e,0xf67af7bb1f9990e1,0x7c86a2f7b21c2f90,0xef679e43367d4a65,0x8e2ba67587a6722f,0xa67d41fcd7a92d5f,0xe921abbd25b21d2a,0xdeacf480d57e901d,0x2f8eaaf4cac874c2,0x3c2faa7ccfd3a301,0xaa380e670be8ae03,0x990cd7c070be038,0x7fa5701a8790c070,0xbe033c70180cd5f5,0x2995f8ae77d4fe77,0xc89f565cef83bea4,0xb4514506890d119a,0x26a2684d195a0d4d,0xd14486a5ea4e89a8,0x9a1344b68351f948,0x6a2e680d43d1a9a0,0xc0689e690cd0990e,0x1d075be68ccd098,0xcf41d075befbe532,0xb715bef90feacb06,0xf35befbfbbefeaeb,0xaed4dd2dbaecaef6,0xe80dd45d76a6ecad,0xd76f6a0e9feea2ef,0x307f7b3d74506433,0x5fe6f6890d1a9a0c,0x8688e8ded101c5bc,0x6cabc5716e9ef16e,0x42fab2c19cd716e4,0xb96521d34cb0cbef,0xee52dfb280cda658,0x4df427296fd96921,0xc203f42643807019,0xf97c3e1fb4fb0fa,0x13a53bf529d7b8ae,0x77c5bebdd9734e6b,0xaf7d7525c07a73a6,0xfa6ba67a63e2cb69,0x7e96e95e94e93e92,0xe91fcb80fe5a43a3,0xfa3bc07ccf968df0,0x1fcb80f46749a2ff,0x2ea70be8afcb85fe,0x5c2fa27a23a1f84e,0x17e01f97c3e1a139,0xdf9db9d799f99bea,0x532a7159078b3a1b,0xa17eba82f82bea4b] := by decide +kernel
-theorem a2 : Q 16 [0xd3407eb97b939a69,0x6eb1e134066b47b2,0x3c2c3e6c358e6b8f,0xc268cd69e101aafc,0x28301c03b8bb878c,0xc070a57a53c3fb70,0x76ff8501e109c308,0x4e16f7d4a65de2b2,0x571cfd5e61de1ced,0xdedcfa92dd2dba5b,0x76a6e96f16df74b6,0x884dd2dbae96dd77,0x174d2dd63a2ebaee,0x3c9a8a2ef2234694,0x5d9527d1c5134b61,0x3d4271b098ad0638,0xfab2c37cd61325a2,0x8a28d28c28a25b2d,0xa28d32c289a89a13,0x44b6136d79486680,0xcd44d09a35309b67,0xfa92e6d2684e9807,0x9d6f9b09a1385b1,0xc26d7ea38da8c56f,0xbe37fab2c35cd6a3,0x25a8f574b6e96dd2,0xdd4daddd2de33374,0xb6696dabda9dd2db,0xaebaecaf174d7512,0xd96dd771e4d75177,0x911a34a2eca91e8e,0x289a13d42653098a,0xd0636fab2c33cd61,0x3b57c71bd88c46d3,0xf888f47896e66d2e,0xd1f8d38b0d878d0e,0x87cb61761d3888ef,0x700e2383fbdc03cc,0xda1df1e17c877ba7,0x968df488cfde909f,0x2f86cfecef484c47,0xc366f667a4e1f529,0xd7796fd338cfd77e,0xb5dfa8579af525f2,0xcbfc96f9e595d93f,0x1e591f997961d4d8,0x73380fe1b0e67284,0xf9d1b0d878d0e870,0x1ec3979c586f8ea9,0xea5ea0f2c07cb8ca,0x6ffaa2eb9d8feb9c,0x5648e32f5cecb0a7,0x35ea4b34d63762f6,0x2736161f361ac734,0xb7c3a4784d99f379,0x6c2f01e684c2709b,0x1eb2f0ccfc21399,0xfa57e1b07a93a7fc,0x3cb8427cb60784fb,0xe184dbe109c39bd4,0xa734e2b23f18fd5e,0x734e13f34ebffa92,0xdd5f774b6ebaebab,0xde89a8a2ebb53765,0x6c399b0e66884dd3,0x7775d61b0cd0984d,0x177961a34e8d174d,0x80f46734f9cd3752,0x9cebaf3ceb96bceb,0x8c3eacba5f35ea4b] := by decide +kernel
-theorem a3 : R 24 6 (p [0x3a5b2dbaee,0x2e9aea2ebaee3c9a,0xea2ebb537657ce8f,0x97b736b1d17af442,0x6e96f95bf455fd17,0x6580f47144d0994c,0x2661e137a72771ef,0xd59623e6b0992dda,0x9ba5bc4b6f3ef2ee,0x96cd2dbc7bc3ba5b,0x4426e96dd2d96dd7,0x6578ba5b35d2da2e,0xbaee3c9aea2e96f9,0x11a34a2eca9ce8e2,0x89a13d427a84c568,0x31e7d59622e6b099,0x2dd75d95d4ef6e80,0xdd45d75d76a6ecae,0xf6caec6eea2ef37b,0x44868a0dde60fef7,0xe8a0c874ae884d,0xda990d37d1bda203,0x8b7299838ae2dc9b,0xe2dddff5658879ae,0x2dc96e96dd2d88dd,0xddd2dfbc374b68a0,0xdd2dbaecadd95d4c,0x46efae5eea2ecadd,0x7446c9ec5eea2ef2,0x235af46956f45d95,0xd29ae888d1f507aa,0xd165fe2b41933ea,0xcb10735a0c978e37,0xb11e25b737727c69,0xc6f62311b4fe223d,0x1e2edec4ebdf4e22,0x3bd88e0fef6eceeb,0xeeae4356721dee94,0xbfa4474fedd3dd1e,0x90988dcfe9397d51,0x65ee2b25f1dfd597,0xaea1fe6bd496e96d,0xd2dbb5374b66f0dd,0x2da21374b6eba5b7,0x5dc4b6e6e6ba8bae,0xbb8f26a28bbc88d1,0xa517654b74712da2,0x684f50994c262b41,0x8ebeba87b9ac264b]) = true := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p10u2d1 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (A (A (s a0) (s a1)) (A (s a2) (s a3)))
+def R:=p0 B p10u2d1 p10u2d2 247 9
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p10u2d1 i n:=f7 Cp10u2d2.safe ok
+theorem a0:Q 0 [0xd89,0x255c6edb7b8864e5,0x4166edefaa80f6b8,0x9de924b344795dea,0xabbf8dde9af31451,0xdd3db17f145097e4,0x5145149a97248649,0x24359daf12713895,0x992c921e2bae73fd,0xe5cf24ddd66490f1,0x39e277bee2b1f951,0xc959e45fc7b3dfd8,0x517d5c7f4b3c8dc5,0xdc51423f91455bf4,0x9b2b6e9321b2935a,0xf6526b4e9301a4e3,0x6b3e2345b22345b3,0x9b8dacba0c06b1fc,0x379f0d15c07e9acf,0x5d945a2c07c301a8,0xb9ac07c3019acf3c,0x66ce28a58f4c67a,0xc3c679178a283ff2,0x28aafeab8d5dd521,0x80d556f56757555f,0x5755609d55d52180,0xd591f0d53e1bd545,0xeaa8faa2f868afaf,0xa0335fd787ac27bc,0xf550f01ebc3d4f1f,0x5d4d5c514afe9837,0x53f8372271458370,0x771452492546480c,0x90d9389de924351a,0x9b92480d4bd49c9c,0x4ef4961a8d47c060,0x3517daa87924b51e,0xa89f807bd01e6d47,0x18f837bd0dd7ba8e,0x31c514ade9ed90f8,0xa2837f228a28b6b5,0x4064b54860354866,0xb57554954064b548,0x60354d6a0e9fea92,0xb3d67dcd67ae4a8c,0x66bfa9ac901924b,0x51ea88e49ac9d451,0x4abe99674f796721,0x7145067e45176d55,0x571b8d79e219bb5c,0xa82cdc6fb9866e54,0x66ea6fbae6f5d50,0x6f3799aa9a69be9a,0x9de28b30f4c1b8b7,0x8a2c07f228a28beb,0x4e74df4d74cf4c76,0x990d2fd2dd2bd29d,0x27d25d23d068341a,0x43a3fa3ba0d16834,0x6ff5a0d068ce2345,0xf4192f868ae83e1a,0xf8689e88e87fef0,0xf368379bcd09cefc,0xedcebccfccdc514a,0x9e920f16743742f1,0x4505f057145d8925,0x5c6edb7b886492a8,0x2cddb6f730d501ed,0x713bd24966a13aa4,0x3f71bbd3507fd417,0x1451dd3db15f1450,0x4fe4514514f67b35,0xc77c77a079ec8623,0x3d90d01cf6a9ecd6,0x23119ff9eff6233f,0x73d9f79f3aa7b3df,0x3592cd67ae23359e,0x780cf1c066b55e66,0xbcdaa77e76ea90fd,0x54cbc514a7e92071,0x57145145047e4517,0x6249571beedb7b88,0x64e54166edb7b986,0xa80f6b89de924b34,0xebf2bbd54e9fd39f,0x34c9fd1451dd3db1,0x4714502fe4514517,0x6d65397c69c7e219,0xb8866ed71c39bf9a,0x8bc6ee69b7e3706c,0xd9c3713d4d7cdd4d,0x5c37a9a69e68f9b3,0x4cfccdcd32f34c9f,0xd14528fa47fc4fc5,0x14c7cc5c09c07c51,0x7d30ff693072ff2f,0x7f4bbfd1dfa3b2e7,0xf4582fae782fa65f,0xcb7e47e980fa60bc,0xb5c774fa59f23e58,0xf13e57e56e55f48f,0x3f05e2cc39538ec,0xa7e95c597f2971d9,0x47d23943c078a3b1,0x4764fe4eea361937,0xa8c99c97d464aea3,0xeda8fb649ea31587,0x3ea385f8cf24723,0xf82fed91bf6c551d,0x7dce8be33c8be67,0x63f06e44fdb21f96,0x721783720fed903d,0x338ac3a1fed8ffcc,0x78b73a27ed8b331f,0x71ef1e71df1d71cf,0x1c71bf1b71af1a71,0x9f19718f18717f17,0x7b2785f16f16715f,0x15714f81f14713f1,0x37a2f12f12711f11,0x710f1070ff0f70ef,0xe70dfe435c33c31,0xc2fc2dc583789f0a,0xf0a780f09f89fe42,0x5c23e97c589f087b,0x4707f80fe60dc1dc,0x1bc19e63e07e27c5,0x80fe417c15c13c11,0xc0fc598703702fe4,0x9c07c05c500f007]:=by decide +kernel
+theorem a1:R 16 14 (p [0x921a8c562bc,0x49c4e24564e273c4,0xe271258ac878a2ce,0x6f6f9e64bd7ef496,0x1e2b7f95fc9b5ef5,0xe3dec28be987faf4,0xe4ee3de28a23fc8a,0x2aa4b2487890de7d,0xe5c921e21bc7bc39,0x243de92432486a35,0x7121e2490f1243c4,0xaa4e273c4e24872a,0x4f2a4ab939f1ef61,0x45145f69518f38a2,0x88bf228a2b555219,0x2d95755495595592,0x5aa436595d8dd525,0x66cb2480c95180d9,0x45b39b2546039172,0x7d0192f54df24d64,0xea28a60f4b0c9bd8,0x6efe28a21fc8a28a,0xea7890d26eef890e,0x579e2432547890c5,0x7890d52192d278ca,0xe5f893890d5c526c,0x9ec5e0b26d72a4d6,0xbc9555bc95486aa6,0xb931de4ca28a28a5,0xff4a8c99c51441f9,0x145c716527890dcd,0xdc9f154f6ca4d969,0xfc5945e2edec4ebd,0xeae2cb2ca2d97677,0x5f75701ab380cd6a,0xa5faa2355e6e9ee8,0xeafa2373f54e5c51,0x4bde925f1df14514,0x50ffe45149a99243,0x5496490f3cc921ef,0x492192490d5c7121,0xb9be2712ae389cf1,0x389952795255c96f,0x8f643d8514517da5,0x463ae28a1efc8a2e,0xdacae5ee4fb10e75,0xcddae68f6473587f,0x1af3ce3e6e0dad39,0xbaaaf9aa3d736e2e,0xe1e1bd4d4af4a735,0xe6e0edfe6a039be9,0xa6fa6b7b8a2977d2,0x4ae39e28a1de1ced,0xdedce28a4d4c921a,0xa4b24878b6f9243d,0xe924324921ab8e24,0xe21cebe25527139e,0x27132a4f2a4ab927,0xf1ef6218a28a2fb4,0xa8c71c51437f9145,0xd89255c6ec43f49c,0xa82cddb6f730fd6d,0x75407b5c4ef4925f,0xad9e6a4be577aae6,0xfd8c7c6ef4d6c7f5,0xafc514774f6c6fc5,0x1435f91451452586,0x490d52192dadc921,0x9ed16490f10dabda,0x9c921924ab890cf6,0x4e2710fd5493d9cf,0x1389952795255c91,0xf8f7b0a28a2fb4a8,0xc6dc51433f9145c7,0x16526cb4fe2ca2f1,0x21a2da5da3f154f6,0x838de28b45a0d85d,0x6ae2cb39b6516ce,0x6d16d0e83e180cd6,0xaa0d1bd5119fbabe,0xa0de6cfeceeafa23,0x79b37b33aa70e28b,0x2fe5bf19e33e28a2,0x8a15fc8a29cd97d9,0x219cce6caec9f89c,0xd91ce60b39c6c971,0xb45fade71b4582fd,0x39fee371bc5168bf,0x5c6c1673c637eb54,0xf52f50705fac167b,0x59bf8a2c8fb1fc8,0xfd248e32e28a14fc,0x8a2ecc6ec5ec4f8d,0x61fc6bcf10de720e,0x6e41e41b0bfaf7be,0x9b906b2e6c379bec,0x37c8bbcd83d49d3f,0xcd419bea0d81cd3e,0xf34d36f37d366628,0xb01f491f8c78a2c0,0x784fc07aff8a292b,0xee490c925505af79,0x389c4aa4b2486834,0x5c6d17bd24ddd525,0x71bdefb89950795,0x4592ae41a33e3e7d,0x85160bd79e0bcb5e,0xbc61c51627f9145])=true:=by decide +kernel
+theorem safe:∀ i t,p10u2d1 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (A (s a0) (s a1))
 end Cp10u2d1
 namespace Cp10u2d0
-def R := chunk B p10u2d0 p10u2d1 30 8
-abbrev Q i w := R i 8 (p w) = true
-theorem s {i n v : Nat} (ok : R i n v = true) : SafeN p10u2d0 i n := chunkSafe Cp10u2d1.safe ok
-theorem a0 : R 0 1 (p [0x3bc738df1ae33,0xc638bf16e2bc53cc,0x7a9e27c4b88f10e1,0xfc3bcd70df91c338,0x5f0ae13c2383f06e,0xbc13ea5303e2b02,0xe03f56580735ea4b]) = true := by decide +kernel
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem safe : ∀ i t, p10u2d0 i = some t → ¬Possible full target t := by
-  apply pageAfter
-  exact (s a0)
+def R:=p0 B p10u2d0 p10u2d1 30 8
+abbrev Q i w:=R i 16 (p w)=true
+theorem s {i n v:Nat} (ok:R i n v=true):l2 p10u2d0 i n:=f7 Cp10u2d1.safe ok
+theorem a0:R 0 1 (p [0x778e71be3,0x5c678c717e2dc578,0xa76aed1c4f89711e,0x21c3f8776be1be1b,0x8670be15c2784707,0xe0dc1782714503f4,0x81701e28a01f9145])=true:=by decide +kernel
+theorem safe:∀ i t,p10u2d0 i=some t->¬c2 full b4 t:=by
+ apply f6
+ exact (s a0)
 end Cp10u2d0
-theorem close10u2 : ¬Possible full target (MorningSuffix.rootState 10 2) := Cp10u2d0.safe 0 _ (by decide +kernel)
-end ExactFront
-
+theorem close10u2:¬c2 full b4 (b7.s1 10 2):=Cp10u2d0.safe 0 _ (by decide +kernel)
+end w3
 open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
-def witness13 : Circuit := ⟨[⟨.or, [2, 3]⟩, ⟨.not, [6]⟩, ⟨.and, [1, 4]⟩, ⟨.or, [5, 8]⟩, ⟨.not, [8]⟩, ⟨.or, [1, 7]⟩, ⟨.or, [3, 9]⟩, ⟨.and, [0, 12]⟩, ⟨.and, [2, 4]⟩, ⟨.and, [10, 11]⟩, ⟨.and, [9, 15]⟩, ⟨.or, [13, 16]⟩, ⟨.or, [14, 17]⟩], 18⟩
-theorem upper13 : HasCircuitSize 6 (fun x : Fin 6 → Bool => (18085311443111553536 : ℕ).testBit (tableIndex x)) 13 :=
-  ⟨witness13, by simp [witness13, FanInTwo], by decide, by decide +kernel⟩
-
+def witness13:Circuit:=⟨[⟨.or,[2,3]⟩,⟨.not,[6]⟩,⟨.and,[1,4]⟩,⟨.or,[5,8]⟩,⟨.not,[8]⟩,⟨.or,[1,7]⟩,⟨.or,[3,9]⟩,⟨.and,[0,12]⟩,⟨.and,[2,4]⟩,⟨.and,[10,11]⟩,⟨.and,[9,15]⟩,⟨.or,[13,16]⟩,⟨.or,[14,17]⟩],18⟩
+theorem upper13:HasCircuitSize 6 (fun x:Fin 6->Bool=>(18085311443111553536 : ℕ).testBit (tableIndex x)) 13 :=
+ ⟨witness13,by simp [witness13,FanInTwo],by decide,by decide +kernel⟩
 end PEqualNP.Outside.V_meta_128707__k13
-
 open PEqualNP.Outside.V_meta_128707__k13 in
 theorem PEqualNP.Outside.V_meta_128707__k13 : (PEqualNP.MetaComplexity.HasCircuitSize 6 (fun x : Fin 6 → Bool => (18085311443111553536 : ℕ).testBit (PEqualNP.MetaComplexity.tableIndex x)) 13 ∧
   ∀ t : ℕ, PEqualNP.MetaComplexity.HasCircuitSize 6 (fun x : Fin 6 → Bool => (18085311443111553536 : ℕ).testBit (PEqualNP.MetaComplexity.tableIndex x)) t → 13 ≤ t) := by
   refine ⟨upper13, ?_⟩
   intro s ok
-  obtain ⟨b,u,total,bm,um,run⟩ := Core.MorningSuffix.counts ok
+  obtain ⟨b,u,total,bm,um,run⟩ := jn.b7.kf ok
   by_contra! short
   by_cases h9 : b ≤ 9
-  · apply ExactFront.close9u3
+  · apply w3.close9u3
     exact ⟨b,u,by change b ≤ 9; omega,by change u ≤ 3; omega,run⟩
   ·
-    apply ExactFront.close10u2
+    apply w3.close10u2
     exact ⟨b,u,by change b ≤ 10; omega,by change u ≤ 2; omega,run⟩
