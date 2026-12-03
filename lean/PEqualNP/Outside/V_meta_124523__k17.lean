@@ -7041,7 +7041,7 @@ end InputProof
 
 
 def ResidualClassified : Prop := ∀ {N : Nat} {D : OrderedCircuit N} {S : D.Sparse}
-  (K : Realization S) {g z : Finite.Graph}, S.excess ≤ 5 →
+  (K : Realization S) {g z : Group4.Finite.Graph}, S.excess ≤ 5 →
   (K.matching, K.numbered.unbranchMask, g, z) ∈ residualLeaves →
   Extends K.numbered g z →
   ∃ fam ∈ Board124523ProducerOrders.families, (Board124523ProducerWires.chronological K).Perm fam
