@@ -8337,7 +8337,9 @@ theorem matrices_tightArcs {g z : Finite.Graph} (fit : Extends K.numbered g z) (
             have h2 := hon' _ (chosen_spec K hni' (!p.2)).1
             have hl3 : label K p v = 3 := by
               unfold label binaryLabel
-              simp [h1, h2]
+              dsimp only [x] at h1 h2
+              rw [h1, h2]
+              decide
             have hbad : colV.any (· == 3) = true := by
               rw [hcolV]
               exact List.any_eq_true.mpr ⟨3, List.mem_map.mpr ⟨p, hp, hl3⟩, rfl⟩
@@ -8366,7 +8368,7 @@ theorem matrices_tightArcs {g z : Finite.Graph} (fit : Extends K.numbered g z) (
           ⟨hne, (M_spec w1 hw1).2.1, (M_spec w2 hw2).2.1, hact⟩
         have hv1 : (v.val, w1.val) ∈ arcs := (mv_mem w1.val (mem_filter.mp hw1).2).2
         have hneV : w1.val ≠ w2.val := fun eq => hne (Fin.ext eq)
-        simp [hneV, List.contains_iff_mem.mpr hv1, List.contains_iff_mem.mpr h12]
+        simp only [bne_iff_ne.mpr hneV, List.contains_iff_mem.mpr hv1, List.contains_iff_mem.mpr h12, Bool.and_self]
       have M_card : M.card = mv.length := by
         have eqF : mv.toFinset = M.image Fin.val := by
           ext i
@@ -8392,7 +8394,7 @@ theorem matrices_tightArcs {g z : Finite.Graph} (fit : Extends K.numbered g z) (
               by_contra! hno
               have hf : (List.range n).any (fun y => y != z.val && arcs.contains (v.val, y) && arcs.contains (y, z.val)) = false :=
                 Bool.eq_false_iff.mpr hno
-              exact hmem (mem_filter.mpr ⟨mem_univ _, List.mem_filter.mpr ⟨List.mem_range.mpr z.isLt, by simp [mv, minTargets, hcz, hf]⟩⟩)
+              exact hmem (mem_filter.mpr ⟨mem_univ _, List.mem_filter.mpr ⟨List.mem_range.mpr z.isLt, by dsimp only; rw [hcz, hf]; rfl⟩⟩)
             obtain ⟨yi, hyr, hyok⟩ := List.any_eq_true.mp hnot
             simp only [Bool.and_eq_true, bne_iff_ne] at hyok
             let y : K.Class := ⟨yi, List.mem_range.mp hyr⟩
@@ -8403,7 +8405,7 @@ theorem matrices_tightArcs {g z : Finite.Graph} (fit : Extends K.numbered g z) (
                 (fun eq => hy2.1 (K.numbered.classWire_end_injective eq))
             obtain ⟨w, hwM, hw⟩ := ih y hlt hy1.1.symm hy1.2.2.1 hy1.2.2.2
             rcases hw with rfl | hwy
-            · exact ⟨w, hwM, Or.inr hy2.2.2.2⟩
+            · exact ⟨y, hwM, Or.inr hy2.2.2.2⟩
             · exact ⟨w, hwM, Or.inr (triggerTrans hwy hy2.2.2.2)⟩
       let U : Finset (Fin N) := M.biUnion fun w => S.active (K.numbered.classWire w)
       let A : Finset (Fin N) := S.active x \ U
@@ -8515,25 +8517,28 @@ theorem matrices_tightArcs {g z : Finite.Graph} (fit : Extends K.numbered g z) (
         intro a ha b hb hab
         have haS := (hq_exists a ha).choose_spec
         have hbS := (hq_exists b hb).choose_spec
-        have eqQ : (hq_exists a ha).choose = (hq_exists b hb).choose := by simpa [fQ, ha, hb] using hab
+        have eqQ : (hq_exists a ha).choose = (hq_exists b hb).choose := by
+          dsimp only [fQ] at hab
+          rw [dif_pos ha, dif_pos hb] at hab
+          exact hab
         exact hbS.2.2.2.2 a ha (eqQ ▸ haS.2.2.2.1)
       have hQ_sub : Q ⊆ L := by
         intro q hq
         obtain ⟨w, hw, rfl⟩ := mem_image.mp hq
-        simpa [fQ, hw] using (hq_exists w hw).choose_spec.1
+        dsimp only [fQ]; rw [dif_pos hw]; exact (hq_exists w hw).choose_spec.1
       have hQ_or : ∀ q ∈ Q, D.isOr q = true := by
         intro q hq
         obtain ⟨w, hw, rfl⟩ := mem_image.mp hq
         have hS := (hq_exists w hw).choose_spec
         have hne : (hq_exists w hw).choose ≠ x := fun eq => hxU (eq ▸ hS.2.2.1)
-        simpa [fQ, hw] using ((noAndActive _ hS.2.1).resolve_left hne).2
+        dsimp only [fQ]; rw [dif_pos hw]; exact ((noAndActive _ hS.2.1).resolve_left hne).2
       let uncovPred (r : Nat) : Bool :=
         colV.getD r 0 != 0 && mv.all (fun wi => (cols.getD wi []).getD r 0 == 0)
       have hlen_colV : colV.length = rs.length := by simp [hcolV]
       let G_idx : Finset (Fin rs.length) := univ.filter fun r => uncovPred r.val = true
       have hG_idx_card : (List.range colV.length).countP uncovPred = G_idx.card := by
         rw [hlen_colV]
-        exact count_range_mask rs.length uncovPred
+        exact Board124523Screen.Target.count_range_mask rs.length uncovPred
       let G : Finset (Fin N) := G_idx.image fun r : Fin rs.length => rs[r.val].1
       have hG_card : G.card = G_idx.card := by
         apply card_image_of_injective
@@ -8552,16 +8557,17 @@ theorem matrices_tightArcs {g z : Finite.Graph} (fit : Extends K.numbered g z) (
         have hup := (mem_filter.mp hr).2
         simp only [uncovPred, Bool.and_eq_true, bne_iff_ne] at hup
         have hlv : label K rs[r.val] v ≠ 0 := by
-          have hb := encodeBit K rs v r
-          simpa [colV, cols, hb] using hup.1
+          have hb : colV.getD r.val 0 = label K rs[r.val] v := encodeBit K rs v r
+          rw [← hb]
+          exact hup.1
         have hrt := (labelTouch K hni hop v).mp hlv
         obtain ⟨_, p, hpar, hpx⟩ := hrt
         have hpA : p ∈ A := by
           refine mem_sdiff.mpr ⟨S.active_eq.mpr hpx, fun hpU => ?_⟩
           obtain ⟨w, hwM, hpw⟩ := mem_biUnion.mp hpU
           have hzero := List.all_eq_true.mp hup.2 w.val (mem_filter.mp hwM).2
-          have hbw := encodeBit K rs w r
-          have hlw0 : label K rs[r.val] w = 0 := by simpa [cols, hbw] using beq_iff_eq.mp hzero
+          have hbw : (cols.getD w.val []).getD r.val 0 = label K rs[r.val] w := encodeBit K rs w r
+          have hlw0 : label K rs[r.val] w = 0 := hbw.symm.trans (beq_iff_eq.mp hzero)
           have hrtw : RawTouch (D := D) (K.numbered.classWire w) rs[r.val].1 := ⟨hop, p, hpar, S.active_eq.mp hpw⟩
           exact ((labelTouch K hni hop w).mpr hrtw) hlw0
         have hhA : rs[r.val].1 ∉ A := by
