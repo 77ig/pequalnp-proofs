@@ -6510,8 +6510,8 @@ private theorem prune_build (rest : List (Fin N)) (done : List (Fin N)) (st : Li
           obtain ⟨_, hnoOut, hlines⟩ := hitem
           rcases hlx with ho | ⟨y, hy, h1 | h2⟩
           · exact hnoOut ho
-          · have hge := lineCount_mem_side (List.mem_map.mpr ⟨y, hy, rfl⟩) (Or.inl (by simpa [pairWord] using (hlines y hy).1 h1)); omega
-          · have hge := lineCount_mem_side (List.mem_map.mpr ⟨y, hy, rfl⟩) (Or.inr (by simpa [pairWord] using (hlines y hy).2 h2)); omega
+          · have hge := lineCount_mem_side (p := pairWord K y) (i := i) (List.mem_map.mpr ⟨y, hy, rfl⟩) (Or.inl ((hlines y hy).1 h1)); omega
+          · have hge := lineCount_mem_side (p := pairWord K y) (i := i) (List.mem_map.mpr ⟨y, hy, rfl⟩) (Or.inr ((hlines y hy).2 h2)); omega
         · exact hlive x hxs hlx
       · simp only [ite_true]
         refine ⟨g :: done2, List.Forall₂.cons hitem hok2, ?_⟩
@@ -6566,7 +6566,7 @@ private theorem zip_outWords : ∀ (done : List (Fin N)) (st : List Item),
     List.Forall₂ (ItemOk K []) done st →
     ∃ (avail : List (Fin N)), (∀ g ∈ done, DirectDep K g S.output → g ∈ avail) ∧
       (∀ w ∈ avail.map (reading K), w ∈ outWords st)
-  | [], [], _ => ⟨[], fun _ h => by cases h, fun _ h => by cases h⟩
+  | [], [], _ => ⟨[], (fun _ h _ => by cases h), (fun _ h => by cases h)⟩
   | g :: gs, it :: its, List.Forall₂.cons hitem hrest => by
     obtain ⟨avail, hcov, hsub⟩ := zip_outWords gs its hrest
     rcases it with ⟨w, md⟩
@@ -6579,7 +6579,7 @@ private theorem zip_outWords : ∀ (done : List (Fin N)) (st : List Item),
         · exact List.mem_cons_self
         · exact List.mem_cons_of_mem _ (hcov x hxs hd)
       · intro y hy
-        rcases List.mem_cons.mp (by simpa using hy) with rfl | hy'
+        rw [List.map_cons] at hy; rcases List.mem_cons.mp hy with rfl | hy'
         · exact List.mem_filterMap.mpr ⟨(reading K g, none), List.mem_cons_self, by simp⟩
         · obtain ⟨z, hz, heq⟩ := List.mem_filterMap.mp (hsub y hy')
           exact List.mem_filterMap.mpr ⟨z, List.mem_cons_of_mem _ hz, heq⟩
