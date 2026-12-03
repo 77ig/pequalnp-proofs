@@ -1430,7 +1430,7 @@ theorem tileMul (s : Nat) (f : Nat→Nat) (n w : Nat) :
     simp only [tile,Nat.add_mul,Nat.mul_assoc]
     rw [ih]
 def grid (s : Nat) := tile s (fun _ => 1) 64
-def clip (w : Nat) := Nat.land w full
+def clip (w : Nat) := w &&& full
 def rowGrid : Nat :=
   let a := 1 ||| (1 <<< 66)
   let b := a ||| (a <<< 132)
@@ -1447,9 +1447,9 @@ def diagonalGrid : Nat :=
   e ||| (e <<< 2080)
 theorem rowGrid_eq : rowGrid = grid 66 := by decide +kernel
 theorem diagonalGrid_eq : diagonalGrid = grid 65 := by decide +kernel
-def rows (w : Nat) := Nat.mul rowGrid (Nat.land w full)
-def diagonal (w : Nat) := Nat.land (Nat.mul diagonalGrid (Nat.land w full)) rowGrid
-def cols (w : Nat) := Nat.mul (diagonal w) full
+def rows (w : Nat) := rowGrid * clip w
+def diagonal (w : Nat) := (diagonalGrid * clip w) &&& rowGrid
+def cols (w : Nat) := diagonal w * full
 private theorem clipBound (w : Nat) : clip w < 2^64 := Nat.and_lt_two_pow w (by decide)
 private theorem clipBit (w r : Nat) (hr : r<64) : (clip w).testBit r = w.testBit r := by
   have f : full.testBit r = true := by rw [show full=2^64-1 by decide,Nat.testBit_two_pow_sub_one];simp [hr]
@@ -2191,6 +2191,10 @@ theorem binateCliqueM_sound {s : State} {mask : Nat} (pass : binateCliqueM s.wor
   rintro ⟨b,u,fit,_,run⟩
   obtain ⟨m,c,small,apart,pos,total⟩ := run.binRun.markedColor
   exact binateCliqueM_false fit small apart pos total pass
+def rowsF (w : Nat) : Nat := Nat.mul rowGrid (Nat.land w full)
+def colsF (w : Nat) : Nat := Nat.mul (Nat.land (Nat.mul diagonalGrid (Nat.land w full)) rowGrid) full
+theorem rowsF_eq (w : Nat) : rowsF w = rows w := rfl
+theorem colsF_eq (w : Nat) : colsF w = cols w := rfl
 def variesF (scope w : Nat) : Bool :=
   let yes := Nat.land scope w
   match Nat.beq yes 0 with
@@ -2712,7 +2716,7 @@ def failureMaskF (mono : Bool) (pos neg : Nat) : Nat :=
   match mono with | true => Nat.xor pos (Nat.land pos neg) | false => Nat.xor pos neg
 theorem failureMaskF_eq (mono : Bool) (pos neg : Nat) : failureMaskF mono pos neg = failureMask mono pos neg := by
   cases mono <;> rfl
-def maskF (mode : Bool) (w : Nat) : Nat := failureMaskF mode (Matrix.rows w) (Matrix.cols w)
+def maskF (mode : Bool) (w : Nat) : Nat := failureMaskF mode (Matrix.rowsF w) (Matrix.colsF w)
 theorem maskF_eq (mode : Bool) (w : Nat) : maskF mode w = mask mode w := failureMaskF_eq mode _ _
 def bankF (mode : Bool) : List Nat → List (Nat × Nat)
   | [] => []
@@ -3018,14 +3022,15 @@ theorem packedHint_sound {pds : List (Nat × Nat)} {s : State} {code : Nat} (hv 
     · exact Matrix.binateCliqueF_sound hv hnd pass
     · rintro ⟨b,u,_,ufit,run⟩
       obtain ⟨chain,high⟩ := Bool.and_eq_true_iff.mp pass
-      rw [chainBF_eq] at chain
-      rw [successiveDropsF_eq] at high
-      have hp2 : Nat.shiftLeft 1 s.inv = 2^s.inv := by simp [Nat.shiftLeft_eq]
-      rw [hp2] at high
+      have hp2 : Nat.shiftLeft 1 s.inv = 2^s.inv := by
+        change 1 <<< s.inv = 2^s.inv
+        simp [Nat.shiftLeft_eq]
+      rw [chainBF_eq, hp2] at chain
+      rw [successiveDropsF_eq, hp2] at high
       have lo := ble_le high
       have hi := checked_chain_bound run chain
       have le : 2^u ≤ 2^s.inv := Nat.pow_le_pow_right (by decide) ufit
-      omega
+      exact Nat.not_lt.mpr (Nat.le_trans le lo) hi
 def eqListNat : List Nat → List Nat → Bool
   | [], [] => true
   | a :: as, b :: bs => Nat.beq a b && eqListNat as bs
