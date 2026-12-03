@@ -9317,6 +9317,7 @@ private theorem nodup_getElem_inj {α : Type} : ∀ {l : List α}, l.Nodup →
     congrArg Nat.succ (nodup_getElem_inj (List.nodup_cons.mp nd).2
       (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hj) h)
 
+set_option maxHeartbeats 1600000 in
 theorem matrices_tightArcs {g z : Finite.Graph} (fit : Extends K.numbered g z) (bound : S.excess ≤ 5)
     (rs : List (Fin N × Bool)) (nd : (rs.map Prod.fst).Nodup)
     (prods : ∀ h ∈ rs, h.1 ∈ producers K) (allProds : (rs.map Prod.fst).Perm (reverseWires K)) :
@@ -9434,7 +9435,7 @@ theorem matrices_tightArcs {g z : Finite.Graph} (fit : Extends K.numbered g z) (
               by_contra! hno
               have hf : (List.range n).any (fun y => y != z.val && arcs.contains (v.val, y) && arcs.contains (y, z.val)) = false :=
                 Bool.eq_false_iff.mpr hno
-              exact hmem (mem_filter.mpr ⟨mem_univ _, List.mem_filter.mpr ⟨List.mem_range.mpr z.isLt, by dsimp only; rw [hcz, hf]; rfl⟩⟩)
+              exact hmem (mem_filter.mpr ⟨mem_univ _, List.mem_filter.mpr ⟨List.mem_range.mpr z.isLt, by rw [hcz, hf]; rfl⟩⟩)
             obtain ⟨yi, hyr, hyok⟩ := List.any_eq_true.mp hnot
             simp only [Bool.and_eq_true, bne_iff_ne] at hyok
             let y : K.Class := ⟨yi, List.mem_range.mp hyr⟩
@@ -9555,13 +9556,15 @@ theorem matrices_tightArcs {g z : Finite.Graph} (fit : Extends K.numbered g z) (
       have hQ_card : Q.card = M.card := by
         apply card_image_of_injOn
         intro a ha b hb hab
-        have haS := (hq_exists a ha).choose_spec
-        have hbS := (hq_exists b hb).choose_spec
-        have eqQ : (hq_exists a ha).choose = (hq_exists b hb).choose := by
+        have haM : a ∈ M := ha
+        have hbM : b ∈ M := hb
+        have haS := (hq_exists a haM).choose_spec
+        have hbS := (hq_exists b hbM).choose_spec
+        have eqQ : (hq_exists a haM).choose = (hq_exists b hbM).choose := by
           dsimp only [fQ] at hab
-          rw [dif_pos ha, dif_pos hb] at hab
+          rw [dif_pos haM, dif_pos hbM] at hab
           exact hab
-        exact hbS.2.2.2.2 a ha (eqQ ▸ haS.2.2.2.1)
+        exact hbS.2.2.2.2 a haM (eqQ ▸ haS.2.2.2.1)
       have hQ_sub : Q ⊆ L := by
         intro q hq
         obtain ⟨w, hw, rfl⟩ := mem_image.mp hq
